@@ -15,6 +15,7 @@
   },
   "dependencies": {
     "@noble/post-quantum": "0.7.1",
+    "@x402/core": "2.33.0",
     "viem": "2.58.10"
   }
 }
