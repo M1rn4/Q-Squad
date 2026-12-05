@@ -129,4 +129,93 @@ export function createApp({ signer = createLocalSigner(), ens, scanner, walletAn
       return result;
     } finally { pendingPayments.delete(nonce); }
   };
+  const server = createServer(async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    const send = (status, body) => { res.setHeader('Content-Type', 'application/json'); res.writeHead(status); res.end(JSON.stringify(body)); };
+    try {
+      const host = req.headers.host?.split(':')[0];
+      const hostedOrigin = hostedOrigins.find(origin => origin.host === req.headers.host);
+      const secure = Boolean(hostedOrigins.length || req.socket.encrypted);
+      const expectedOrigin = hostedOrigin?.origin ?? `${secure ? 'https' : 'http'}://${req.headers.host}`;
+      if (hostedOrigins.length ? !hostedOrigin : !['localhost', '127.0.0.1'].includes(host)) return send(403, { error: 'host_not_allowed' });
+      if (req.headers.origin !== undefined && req.headers.origin !== expectedOrigin) return send(403, { error: 'cross_origin_request_denied' });
+      const address = hostedOrigin ? req.headers['x-vercel-forwarded-for'] ?? req.socket.remoteAddress : req.socket.remoteAddress;
+      const url = new URL(req.url, 'http://localhost'), path = url.pathname;
+      if (req.method === 'GET' && path === '/health') {
+        const offer = hostedCheckout ? await Promise.resolve(payments.refresh?.()).then(() => payments.offer, () => null) : null;
+        return send(200, { status: 'ok', mode: hostedOrigins.length ? 'hosted-preview' : 'local', signingKeyFingerprint: signer.fingerprint, pqSigningKeyFingerprint: signer.pqFingerprint, authentication: 'access-key-256', payments: payments?.mode ?? (payments ? 'local-x402' : 'disabled'),
+          ...(offer ? { checkout: { network: offer.network, asset: offer.asset, recipient: offer.payTo, recipientSource: payments.recipientSource ?? 'operator-configured', amount: offer.amount, targets: fullAllowlist } } : {}) });
+      }
+      if (agentProfile && req.method === 'GET' && ['/api/agent', '/api/agent/card', '/.well-known/agent-card.json'].includes(path)) {
+        await limit(`${address}:agent-profile`, 60);
+        let profile;
+        try { profile = await agentProfile({ origin: expectedOrigin }); } catch { throw new HttpError(503, 'agent_profile_unavailable'); }
+        return send(200, path === '/api/agent' ? profile.proof : profile.card);
+      }
+      if (req.method === 'POST' && ['/auth/register', '/auth/login', '/auth/recover'].includes(path)) {
+        await limit(`${address}:login`, 20);
+        const input = await jsonBody(req);
+        if (path !== '/auth/login') {
+          const result = path === '/auth/register' ? await accounts.register(input) : await accounts.recover(input.recoveryKey);
+          res.setHeader('Set-Cookie', sessionCookie('', secure));
+          return send(200, result);
+        }
+        const result = await accounts.login(input.accessKey);
+        res.setHeader('Set-Cookie', sessionCookie(result.session, secure));
+        return send(200, { user: result.user });
+      }
+      if (req.method === 'POST' && path === '/auth/device/start') {
+        await limit(`${address}:device-start`, 10);
+        return send(200, await accounts.startDevice((await jsonBody(req)).name));
+      }
+      if (req.method === 'POST' && path === '/auth/device/token') {
+        await limit(`${address}:device-poll`, 100);
+        return send(200, await accounts.pollDevice((await jsonBody(req)).deviceCode));
+      }
+      const door = /^\/mcp\/([a-z0-9-]{1,32})$/.exec(path)?.[1];
+      if (door !== undefined) {
+        if (!specialistAnalyzer?.door) throw new HttpError(404, 'specialist_not_listed');
+        await specialistAnalyzer.door(door);
+      }
+      const mcpDoor = path === '/mcp' || door !== undefined;
+      const principal = await accounts.authenticate({ authorization: req.headers.authorization, cookie: req.headers.cookie });
+      if (!principal && hostedCheckout && !req.headers.authorization && !req.headers.cookie && (mcpDoor || (req.method === 'POST' && path === '/scan'))) {
+        await limit(`${address}:pay-per-report`, 40);
+        const scanAsPayer = async (input, options) => {
+          if (input.profile !== 'full') throw new HttpError(401, 'authentication_required');
+          let buyer = { kind: 'wallet', user: { id: null }, scopes: [] };
+          if (input.payment) {
+            await payments.refresh?.();
+            const authorization = payments.inspect(input.payment, options.resourceUrl);
+            if (authorization) buyer = { ...buyer, user: await accounts.walletUser(authorization.payer) };
+          }
+          return performScan(buyer, input, options);
+        };
+        if (mcpDoor) {
+          return await handleMcp(req, res, {
+            scan: (input, onPayment) => scanAsPayer(input, { source: 'mcp', onPayment, resourceUrl: 'mcp://tool/analyze_resource', door }),
+            repositoryTarget: repositoryAnalyzer ? repositoryTarget : undefined,
+            backupTargets: BACKUP_DEMO_TARGETS.filter(target => fullAllowlist.includes(target)),
+          });
+        }
+        const input = await jsonBody(req);
+        const header = req.headers['payment-signature'];
+        const payment = header ? JSON.parse(Buffer.from(header, 'base64').toString('utf8')) : undefined;
+        return send(200, await scanAsPayer({ resource: input.resource, profile: input.profile, payment }, {
+          source: 'api', resourceUrl: `${expectedOrigin}/scan`, onPayment: receipt => res.setHeader('PAYMENT-RESPONSE', Buffer.from(JSON.stringify(receipt)).toString('base64')),
+        }));
+      }
+      return send(404, { error: 'not_found' });
+    } catch (error) {
+      if (res.headersSent) return res.end();
+      if (error.paymentRequired) {
+        res.setHeader('PAYMENT-REQUIRED', Buffer.from(JSON.stringify(error.paymentRequired)).toString('base64'));
+        return send(error.status, error.paymentRequired);
+      }
+      return send(error instanceof HttpError ? error.status : 400, { error: error instanceof HttpError ? error.message : 'invalid_request' });
+    }
+  });
+  if (!accountStore) server.once('close', () => accounts.close());
+  return server;
 }
