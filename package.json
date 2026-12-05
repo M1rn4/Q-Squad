@@ -17,6 +17,7 @@
     "@bloxchain/sdk": "2.0.2",
     "@noble/post-quantum": "0.7.1",
     "@x402/core": "2.33.0",
+    "pg": "8.23.1",
     "viem": "2.58.10"
   }
 }
