@@ -226,9 +226,7 @@ export function createAgentProfile({ client, name = SELLER_NAME, registration, p
 export async function createHostedApp({ environment = process.env, database } = {}) {
   if (!environment.DATABASE_URL && !database) throw new Error('persistent_database_required');
   if (!environment.SIGNING_KEYS_JSON) throw new Error('persistent_signing_keys_required');
-  const publicOrigins = [environment.PUBLIC_ORIGIN,
-    environment.VERCEL_URL ? `https://${environment.VERCEL_URL}` : undefined,
-    environment.VERCEL_PROJECT_PRODUCTION_URL ? `https://${environment.VERCEL_PROJECT_PRODUCTION_URL}` : undefined].filter(Boolean);
+  const publicOrigins = [environment.PUBLIC_ORIGIN].filter(Boolean);
   if (!publicOrigins.length) throw new Error('public_origin_required');
   const store = database ?? createPostgresDatabase(environment.DATABASE_URL);
   await initializePostgres(store);
