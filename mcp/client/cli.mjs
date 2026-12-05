@@ -16,10 +16,15 @@ import { buyerConfigPath, setupBuyer, showFleet } from './setup.mjs';
 import { launchAgent } from './launch-agent.mjs';
 import { saveReport } from './analysis-view.mjs';
 import { readBalance } from './balance.mjs';
+import { showFunding } from './qr.mjs';
+import { install, INSTALL_USAGE } from './install.mjs';
+import { runGuide } from './guide.mjs';
 
 try {
   const [command, argument, fingerprint] = process.argv.slice(2);
-  if (command === 'setup') {
+  if (!command && process.stdin.isTTY && process.stdout.isTTY) {
+    await runGuide();
+  } else if (command === 'setup') {
     await setupBuyer({ file: argument?.startsWith('--') ? undefined : argument, prepareOnly: process.argv.includes('--prepare-only') });
   } else if (command === 'fleet') {
     await showFleet();
@@ -66,6 +71,10 @@ try {
   } else if (command === 'balance') {
     const { address } = await loadBuyer(argument?.startsWith('--') || !argument ? buyerConfigPath() : argument);
     await readBalance({ address, wait: process.argv.includes('--wait') });
+  } else if (command === 'qr') {
+    showFunding((await loadBuyer(argument ?? buyerConfigPath())).address);
+  } else if (command === 'install') {
+    await install(argument, { profile: fingerprint ?? buyerConfigPath() });
   } else if (command === 'buyer-mcp') {
     const configPath = argument ?? buyerConfigPath();
     const server = createBuyerMcp(await loadBuyer(configPath, process.argv[4]));
@@ -76,7 +85,7 @@ try {
   } else if (command === 'verify') {
     const envelope = JSON.parse(await readFile(argument, 'utf8'));
     console.log(JSON.stringify(verifyReport(envelope, { trustedFingerprint: fingerprint, trustedPqFingerprint: process.argv[5] }), null, 2));
-  } else throw new Error('Usage: setup [buyer.json] [--prepare-only] | fleet | balance [buyer.json] [--wait] | agent <resource> [buyer.json] | init [config.json] [service-url] | connect [config.json] | scan <resource> [--full] | buy <resource> [seller.json] [--json] | buyer-mcp [config.json] [seller.json] | analyses [config.json] | mcp [config.json] | verify <file.json> <trusted-key-fingerprint> | ens resolve|records <name> [config.json]');
+  } else throw new Error(`Usage: setup [buyer.json] [--prepare-only] | fleet | balance [buyer.json] [--wait] | qr [buyer.json] | ${INSTALL_USAGE} | agent <resource> [buyer.json] | init [config.json] [service-url] | connect [config.json] | scan <resource> [--full] | buy <resource> [seller.json] [--json] | buyer-mcp [config.json] [seller.json] | analyses [config.json] | mcp [config.json] | verify <file.json> <trusted-key-fingerprint> | ens resolve|records <name> [config.json]`);
 } catch (error) {
   console.error(error.message);
   process.exitCode = 1;

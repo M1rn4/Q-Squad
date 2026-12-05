@@ -1,6 +1,6 @@
 {
   "name": "q-squad",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Hire the Q-Squad from your agent: find the specialists in ENS, pay per analysis with x402 and get a signed post-quantum analysis and mitigation plan.",
   "license": "MIT",
   "homepage": "https://q-squad.vercel.app",
