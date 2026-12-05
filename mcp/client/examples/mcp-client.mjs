@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { createTestnetPayer } from '../sdk.mjs';
+import { readWallet } from '../wallet.mjs';
 import { verifyReport } from '../../../shared/verify.mjs';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { resolve } from 'node:path';
@@ -28,8 +29,8 @@ try {
   let analysis = await client.callTool(params);
   if (http && params.arguments.profile === 'full' && analysis.isError && analysis.structuredContent?.x402Version === 2) {
     if (!settings.walletPath) throw new Error('payment_wallet_required');
-    const wallet = JSON.parse(await readFile(settings.walletPath, 'utf8'));
-    const payer = createTestnetPayer({ ...settings, privateKey: wallet.privateKey });
+    const { privateKey } = await readWallet(settings.walletPath);
+    const payer = createTestnetPayer({ ...settings, privateKey });
     const payment = await payer.authorize(analysis.structuredContent, 'mcp://tool/analyze_resource');
     const authorized = { ...params, _meta: { 'x402/payment': payment } };
     analysis = await client.callTool(authorized, undefined, { timeout: 65_000 });
