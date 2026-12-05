@@ -1,0 +1,28 @@
+{
+  "ethereumSepolia": {
+    "chainId": 11155111,
+    "ens": {
+      "rootRegistry": "0xb458d6a3a77919449d03e7a6903c26827c1ec43f",
+      "ethRegistry": "0xd4ebcbbdf463c9c45784603db0ddd499bc44a8b4",
+      "ethRegistrar": "0xf633e7fc17e2bbe0d0965d18ec1821dcb754a3d3",
+      "publicResolver": "0xdc4a563d00f5c3012b699794eb9e13a561be386f",
+      "registryFactory": "0xda70306c98e97ece36f997a21368e53298572991",
+      "userRegistryImplementation": "0x0822d199699f0a9d378617817a1439663234a126",
+      "permissionedResolverImplementation": "0x115eb53f0c60696633855f90b138178fb40b2b2c",
+      "universalHelper": "0xd453e5bdb62cc3bea84341b1e306319c8ffd7dfe"
+    },
+    "erc8004": {
+      "identityRegistry": "0x8004A818BFB912233c491871b3d84c89A494BD9e"
+    },
+    "particlecs": {
+      "basicFactory": "0xd0b7fb73518a6f02a06213c909ecb9f410c48da8"
+    }
+  },
+  "baseSepolia": {
+    "chainId": 84532,
+    "usdc": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+    "particlecs": {
+      "basicFactory": "0xd0b7fb73518a6f02a06213c909ecb9f410c48da8"
+    }
+  }
+}
