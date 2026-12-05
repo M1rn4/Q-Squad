@@ -222,3 +222,48 @@ export function createAgentProfile({ client, name = SELLER_NAME, registration, p
     return { proof, card };
   };
 }
+
+export async function createHostedApp({ environment = process.env, database } = {}) {
+  if (!environment.DATABASE_URL && !database) throw new Error('persistent_database_required');
+  if (!environment.SIGNING_KEYS_JSON) throw new Error('persistent_signing_keys_required');
+  const publicOrigins = [environment.PUBLIC_ORIGIN,
+    environment.VERCEL_URL ? `https://${environment.VERCEL_URL}` : undefined,
+    environment.VERCEL_PROJECT_PRODUCTION_URL ? `https://${environment.VERCEL_PROJECT_PRODUCTION_URL}` : undefined].filter(Boolean);
+  if (!publicOrigins.length) throw new Error('public_origin_required');
+  const store = database ?? createPostgresDatabase(environment.DATABASE_URL);
+  await initializePostgres(store);
+  const signer = createLocalSigner({ keyMaterial: JSON.parse(environment.SIGNING_KEYS_JSON) });
+  const client = createEnsClient({ rpcUrl: environment.SEPOLIA_RPC_URL });
+  const registrations = JSON.parse(environment.ENS_REGISTRATIONS_JSON ?? '{}');
+  const treasuries = JSON.parse(environment.ENS_TREASURIES_JSON ?? '{}');
+  const walletAnalyzer = createWalletAnalyzer({ client, bloxchainFactory: BLOXCHAIN_FACTORY });
+  const baseClient = createPublicClient({ chain: baseSepolia, transport: http(environment.BASE_SEPOLIA_RPC_URL ?? 'https://sepolia.base.org', { timeout: 8_000, retryCount: 0 }) });
+  const treasuryAnalyzer = createWalletAnalyzer({ client: baseClient, bloxchainFactory: BLOXCHAIN_FACTORY });
+  const hostedPayments = recipient => createHostedPayments({ recipient, rpcUrl: environment.BASE_SEPOLIA_RPC_URL });
+  const payee = !environment.X402_TESTNET_RECIPIENT && registrations[SELLER_NAME] ?
+    createEnsPayee({ client, registration: registrations[SELLER_NAME] }) : undefined;
+  const payments = payee ? createEnsPayments({ payee, build: hostedPayments }) :
+    environment.X402_TESTNET_RECIPIENT ? hostedPayments(environment.X402_TESTNET_RECIPIENT) : undefined;
+  const [treasury] = treasuries[SELLER_NAME] ?? [];
+  const specialistAnalyzer = payee ? createSpecialistAnalyzer({ payee, treasuryAnalyzer, client, registration: registrations[SELLER_NAME] }) :
+    registrations[SELLER_NAME] && treasury ?
+      createConfiguredSpecialistAnalyzer({ client, registration: registrations[SELLER_NAME], treasury, walletAnalyzer }) : undefined;
+  const accountStore = createPostgresAccounts({ database: store });
+  const repositoryTarget = GITHUB_DEMO_TARGET;
+  const evaluateRepository = environment.LUXOR_API_KEY && payments ? createGithubRepositoryEvaluator({
+    apiKey: environment.LUXOR_API_KEY,
+    onObservation: event => console.info('luxor_repository', JSON.stringify(event)),
+  }) : undefined;
+  const repositoryAnalyzer = evaluateRepository ? async () => {
+    await accountStore.limit('luxor:hosted-repository', 2);
+    return evaluateRepository();
+  } : undefined;
+  const fullAllowlist = [...new Set([...publicOrigins.map(origin => new URL(origin).hostname),
+    ...Object.keys(registrations), ...WEB_FULL_TARGETS, ...(payments ? BACKUP_DEMO_TARGETS : []), ...(repositoryAnalyzer ? [repositoryTarget] : [])])];
+  const agentProfile = registrations[SELLER_NAME] ? createAgentProfile({ client, registration: registrations[SELLER_NAME], payments,
+    treasuryAnalyzer, baseClient, signer, targets: payments ? fullAllowlist : [] }) : undefined;
+  return createApp({ signer, publicOrigins, accountStore, repositoryTarget, repositoryAnalyzer, agentProfile,
+    reportStore: createPostgresReportStore({ database: store }), scanner: {}, payments, fullAllowlist, specialistAnalyzer,
+    hostedCheckout: payments ? createHostedPaidScans({ database: store, payments }) : undefined,
+    ens: { client, registrations, treasuries }, walletAnalyzer, chainAnalyzers: { [baseSepolia.id]: treasuryAnalyzer } });
+}
