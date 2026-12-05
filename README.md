@@ -174,6 +174,8 @@ Transactions you can check:
 | A specialist tries to change another specialist's record and is rejected | [Ethereum Sepolia](https://sepolia.etherscan.io/tx/0xd393c7a2b81b32a12020b11a95520601fc2198b8d4f3d9d5244e66e02c434d26) |
 | The treasury is created | [Base Sepolia](https://sepolia.basescan.org/tx/0x73ea4a597e365904ff21c9cacd4ad561eeffe0e402dc738188189b20c5829765) |
 | The treasury gets its payout rules | [whitelist](https://sepolia.basescan.org/tx/0xfa2f00a5c364b1c625b2e52f25e546064e3d731c5b59290d9e4d35646ecda171) · [agent role](https://sepolia.basescan.org/tx/0xabe20559dc918f9516592e985833be7b9d4f5f144665d55cc86d63e1412fe16f) · [grants](https://sepolia.basescan.org/tx/0xa48ceda61afc76298185e7e6d6f2d0614db85453efce938a68fc186009485af8) |
+| The agent asks the treasury for a payout and the request waits for the owner | [Base Sepolia](https://sepolia.basescan.org/tx/0x941cfa64ee93d712a69a82d11002aa49649450c0cb4dba35a42b2cb71e87731c) |
+| The agent tries to approve its own request and is rejected | [Base Sepolia](https://sepolia.basescan.org/tx/0xf9979abd99b1b7a2090b9aa81f0313f0c9ff5fe5ddc6622033a069be1bf1852d) |
 | A buyer agent pays `web.q-squad.eth` for a website analysis | [Base Sepolia](https://sepolia.basescan.org/tx/0x32aa3c33101f28475ec2e0f4d6170908602edc1bf739b898e822a6a71bac40a8) |
 | A buyer agent pays `repo.q-squad.eth` for a repository analysis | [Base Sepolia](https://sepolia.basescan.org/tx/0x0d81339bb302ae34676493934cd0e1ddac363e281145a2a6ab669c902b8c0671) |
 
