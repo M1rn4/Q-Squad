@@ -54,7 +54,7 @@ export function renderText(summary, files) {
   const tally = ['high', 'medium', 'low'].filter(level => counts[level]).map(level => `${counts[level]} ${level}`).join(', ');
   const lines = [
     `POST-QUANTUM ANALYSIS AND MITIGATION PLAN: ${summary.target}`,
-    `${summary.targetKind} · report ${summary.reportId}`,
+    `${summary.targetKind} · analysis ${summary.reportId}`,
     '',
     findings.length ? `WHAT TO FIX: ${findings.length} finding${findings.length === 1 ? '' : 's'} (${tally})` : 'WHAT TO FIX: nothing in the checks that ran',
   ];
@@ -113,7 +113,7 @@ export function renderHtml(summary) {
 </style></head><body><main>
   <div class="eyebrow">Post-quantum analysis and mitigation plan</div>
   <h1>${escape(summary.target)}</h1>
-  <div class="meta">${escape(summary.targetKind)} · ${escape(summary.createdAt.slice(0, 16).replace('T', ' '))} UTC · report ${escape(summary.reportId)}</div>
+  <div class="meta">${escape(summary.targetKind)} · ${escape(summary.createdAt.slice(0, 16).replace('T', ' '))} UTC · analysis ${escape(summary.reportId)}</div>
   <div class="tally">
     <div class="high"><strong>${counts.high}</strong><span>high priority</span></div>
     <div class="medium"><strong>${counts.medium}</strong><span>medium</span></div>
