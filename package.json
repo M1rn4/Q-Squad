@@ -16,9 +16,11 @@
   "dependencies": {
     "@bloxchain/sdk": "2.0.2",
     "@luxorai/sandbox": "1.9.1",
+    "@modelcontextprotocol/sdk": "1.32.2",
     "@noble/post-quantum": "0.7.1",
     "@x402/core": "2.33.0",
     "pg": "8.23.1",
-    "viem": "2.58.10"
+    "viem": "2.58.10",
+    "zod": "4.6.7"
   }
 }
