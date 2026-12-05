@@ -200,3 +200,135 @@ function showReport(value) {
   $('download').href = `/r/${value.report.id}.json`;
   history.replaceState(null, '', `/r/${value.report.id}`);
 }
+async function run(action) {
+  const buttons = [...document.querySelectorAll('#workspace button')];
+  const disabled = buttons.map(button => button.disabled);
+  buttons.forEach(b => { b.disabled = true; });
+  $('status').textContent = 'Processing evidence…';
+  try { await action(); } catch (error) { $('status').textContent = `Could not complete: ${error.message}`; }
+  finally {
+    buttons.forEach((button, index) => { button.disabled = disabled[index]; });
+  }
+}
+$('scan-form').addEventListener('submit', event => {
+  event.preventDefault();
+  run(async () => { showReport(await request('/scan', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ resource: $('resource').value }) })); await loadHistory(); });
+});
+$('verify').onclick = () => run(async () => {
+  if (!envelope) throw new Error('Analyze a resource first');
+  const pem = envelope.publicKey.replace(/-----(?:BEGIN|END) PUBLIC KEY-----|\s/g, '');
+  const der = bytes(pem);
+  const digest = [...new Uint8Array(await crypto.subtle.digest('SHA-256', der))].map(b => b.toString(16).padStart(2, '0')).join('');
+  if (digest !== $('trusted-key').value.trim()) throw new Error('Key fingerprint mismatch');
+  if (envelope.mode !== 'local' || envelope.signature.algorithm !== 'Ed25519' || envelope.pqSignature?.algorithm !== 'SLH-DSA-SHA2-128s') throw new Error('Unsupported format');
+  const key = await crypto.subtle.importKey('spki', der, 'Ed25519', false, ['verify']);
+  const message = encode(canonicalize(envelope.report));
+  if (!await crypto.subtle.verify('Ed25519', key, bytes(envelope.signature.value), message)) throw new Error('Invalid Ed25519 signature');
+  if (!await crypto.subtle.verify('Ed25519', key, bytes(envelope.pqKeyBinding), encode(`Q-Squad SLH-DSA key v1:${envelope.pqPublicKey}`))) throw new Error('Invalid post-quantum key binding');
+  const pqDigest = [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes(envelope.pqPublicKey)))].map(b => b.toString(16).padStart(2, '0')).join('');
+  if (pqDigest !== $('trusted-pq-key').value.trim()) throw new Error('Post-quantum key fingerprint mismatch');
+  if (!slh_dsa_sha2_128s.verify(bytes(envelope.pqSignature.value), message, bytes(envelope.pqPublicKey))) throw new Error('Invalid SLH-DSA signature');
+  $('verification').textContent = '✓ Ed25519 and SLH-DSA signatures are valid. Pinned key matches. Software signatures, no hardware attestation.';
+  $('status').textContent = 'Verified in this browser.';
+});
+function showSignedOut() {
+  authGeneration++;
+  currentUser = null; envelope = null; historyItems = []; reportCursor = null;
+  resourceEdited = false; $('resource').value = '';
+  $('auth-panel').hidden = false; $('workspace').hidden = true; $('account-nav').hidden = true;
+  $('account-id').textContent = ''; $('access-key').value = ''; $('recovery-key').value = ''; $('current-access-key').value = ''; $('agent-token').value = '';
+  clearCredentials();
+  reviewedConnectionCode = null;
+  $('connection-review').hidden = true; $('connection-status').textContent = '';
+  $('connection-code').value = ''; $('download').removeAttribute('href');
+  $('status').textContent = 'Waiting for a resource.'; $('verification').textContent = '';
+  $('agent-status').textContent = ''; $('security-status').textContent = '';
+  $('token-result').hidden = true; $('results').hidden = true;
+  showRecommendations();
+  for (const id of ['report-history', 'agent-list', 'report', 'checks', 'metrics', 'identity-details', 'treasury-details', 'repository-details', 'specialist-details', 'backup-details']) $(id).replaceChildren();
+}
+async function loadHistory({ append = false } = {}) {
+  const account = currentUser?.id;
+  if (!account) return;
+  const url = new URL('/api/reports', location.origin);
+  if (append && reportCursor) url.searchParams.set('cursor', reportCursor);
+  const result = await request(url.pathname + url.search);
+  if (currentUser?.id !== account) return;
+  historyItems = append ? [...historyItems, ...result.items] : result.items;
+  reportCursor = result.nextCursor; historyExpanded = append;
+  $('report-history').replaceChildren();
+  for (const item of historyItems) {
+    const row = document.createElement('tr');
+    const source = item.payment?.network === 'eip155:84532' ? `${item.source.toUpperCase()} · Paid on testnet` : item.source.toUpperCase();
+    const summary = item.resource.type === 'backup' ? backupOutcomes[item.backupWrapping] ?? 'Backup header inspection' :
+      item.resource.type === 'repo' ? 'Isolated repository analysis' :
+      `Endpoints ${item.levels.endpoints ?? '—'} · Treasury ${item.levels.treasury ?? '—'}`;
+    for (const text of [item.resource.value, new Date(item.createdAt).toLocaleString('en-US'), source, summary]) {
+      const cell = document.createElement('td'); cell.textContent = text; row.append(cell);
+    }
+    const cell = document.createElement('td'), link = document.createElement('a');
+    link.href = `/r/${item.id}`; link.textContent = 'View analysis'; cell.append(link); row.append(cell);
+    $('report-history').append(row);
+  }
+  $('history-empty').hidden = historyItems.length > 0;
+  $('more-reports').hidden = !reportCursor;
+}
+async function loadAgents() {
+  const account = currentUser?.id;
+  const result = await request('/api/agents');
+  if (currentUser?.id !== account) return;
+  $('agent-list').replaceChildren();
+  for (const item of result.items) {
+    const row = document.createElement('li'), text = document.createElement('span'), revoke = document.createElement('button');
+    text.textContent = `${item.name} · Last used: ${item.lastUsedAt ? new Date(item.lastUsedAt).toLocaleString('en-US') : 'Never'} · Expires ${new Date(item.expiresAt).toLocaleDateString('en-US')} · ${item.scopes.join(', ')}`;
+    revoke.textContent = 'Revoke'; revoke.className = 'secondary';
+    revoke.onclick = () => run(async () => { await request(`/api/agents/${item.id}`, { method: 'DELETE' }); await loadAgents(); $('agent-token').value = ''; $('token-result').hidden = true; $('agent-status').textContent = 'Connection revoked. Existing analyses remain in your account.'; });
+    row.append(text, revoke); $('agent-list').append(row);
+  }
+}
+async function reviewConnection() {
+  const account = currentUser?.id, generation = authGeneration;
+  const code = $('connection-code').value.trim().toUpperCase();
+  $('connection-code').value = code;
+  const info = await request(`/auth/device/info?code=${encodeURIComponent(code)}`);
+  if (currentUser?.id !== account || authGeneration !== generation) return;
+  reviewedConnectionCode = code;
+  $('connection-description').textContent = `${info.name} requests access to create and read analyses in your account. The credential expires after 30 days and can be revoked below.`;
+  $('connection-review').hidden = false; $('approve-connection').disabled = info.approved;
+  $('connection-status').textContent = info.approved ? 'Already approved. Return to your client.' : 'Review the client name, then approve the connection.';
+}
+async function enterWorkspace(user) {
+  currentUser = user;
+  $('auth-panel').hidden = true; $('workspace').hidden = false; $('account-nav').hidden = false;
+  $('account-id').textContent = `Account ${user.id.slice(0, 8)}`; $('account-id').title = user.id; $('access-key').value = ''; $('auth-status').textContent = '';
+  clearCredentials();
+  const health = await request('/health'); $('trusted-key').value = health.signingKeyFingerprint; $('trusted-pq-key').value = health.pqSigningKeyFingerprint ?? '';
+  if (currentUser?.id !== user.id) return;
+  $('checkout-panel').hidden = !health.checkout;
+  if (health.checkout) {
+    const target = health.checkout.targets.find(name => name.endsWith('.eth')) ?? location.hostname;
+    if (!resourceEdited) $('resource').value = target;
+    $('checkout-command').textContent = `npx q-squad buy ${target}`;
+  }
+  await Promise.all([loadHistory(), loadAgents()]);
+  if (currentUser?.id !== user.id) return;
+  const id = /^\/r\/([0-9a-f-]{36})$/.exec(location.pathname)?.[1];
+  if (id) await run(async () => showReport(await request(`/r/${id}.json`)));
+  else if (!resourceEdited && !envelope) $('status').textContent = 'Ready. Analyses from your connected agents appear here automatically.';
+  const code = new URL(location.href).searchParams.get('code');
+  if (code) { $('connection-code').value = code; await run(reviewConnection); }
+  if (location.pathname === '/connect') $('connect-panel').scrollIntoView({ behavior: 'smooth' });
+}
+function clearCredentials() {
+  pendingCredentials = null;
+  $('new-access-key').value = ''; $('new-recovery-key').value = '';
+  $('credentials-panel').hidden = true; $('keys-saved').checked = false; $('saved-sign-in').disabled = true;
+  $('credentials-status').textContent = '';
+}
+function showCredentials(result, description) {
+  showSignedOut();
+  pendingCredentials = result;
+  $('auth-panel').hidden = true; $('credentials-panel').hidden = false;
+  $('credentials-description').textContent = `${description} Account: ${result.user.id}`;
+  $('new-access-key').value = result.accessKey; $('new-recovery-key').value = result.recoveryKey;
+}
