@@ -36,3 +36,16 @@ export async function scanBackup(resource) {
     check: { status, reason: `backup_key_wrapping_${wrapping}` },
   };
 }
+
+export async function compareBackupSamples(resource) {
+  const copies = await Promise.all(Object.keys(fixtures).map(async target => {
+    const { file, sha256, stanzaTypes, wrapping, headerBytes } = (await scanBackup(target)).evidence;
+    return { target, file, sha256, stanzaTypes, wrapping, headerBytes };
+  }));
+  const own = copies.find(copy => copy.target === resource);
+  if (!own) throw new HttpError(403, 'backup_target_not_allowed');
+  const other = wrapping => copies.some(copy => copy.target !== resource && copy.wrapping === wrapping);
+  const reason = own.wrapping === 'hybrid' && other('classical') ? 'backup_classical_copy_retained' :
+    own.wrapping === 'classical' && other('hybrid') ? 'backup_hybrid_copy_available' : 'backup_copies_match';
+  return { reason, copies };
+}
