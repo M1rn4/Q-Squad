@@ -32,7 +32,7 @@ function extraCheckLines(result) {
   const key = result.keyType === 'rsa' ? `RSA ${result.keySize}` : result.keyType === 'ec' ? `ECDSA ${result.curve}` : result.keyType;
   return [
     ...(key ? [`Certificate key: ${key} (${result.reason === 'certificate_key_classical' ? 'classical' : 'post-quantum'})`,
-      `Certificate signed with ${result.signatureAlgorithm} by ${result.issuer}, valid until ${result.validTo.slice(0, 10)}`] : []),
+      `Certificate ${result.signatureAlgorithm ? `signed with ${result.signatureAlgorithm} ` : ''}issued by ${result.issuer}, valid until ${result.validTo.slice(0, 10)}`] : []),
     ...(result.copies ?? []).map(copy => `${copy.file}: ${copy.wrapping} key wrapping (${copy.stanzaTypes.join(', ')}), SHA-256 ${short(copy.sha256)}`),
   ];
 }
