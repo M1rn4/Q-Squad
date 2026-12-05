@@ -27,7 +27,8 @@ try {
     ...manifest, bin: { 'q-squad': './dist/cli.mjs' }, exports, files: ['dist'],
     engines: { node: '>=24' }, dependencies: runtime,
   }, null, 2));
-  for (const file of ['README.md', 'LICENSE']) await copyFile(file, join(stage, file));
+  await copyFile('mcp/client/README.md', join(stage, 'README.md'));
+  await copyFile('LICENSE', join(stage, 'LICENSE'));
   const { stdout } = await promisify(execFile)('npm', ['pack', '--json', '--ignore-scripts', '--cache', join(stage, 'cache'),
     '--pack-destination', output], { cwd: stage });
   const [packageFile] = JSON.parse(stdout);
