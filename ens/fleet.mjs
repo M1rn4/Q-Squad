@@ -109,3 +109,124 @@ const dns = name => toHex(packetToBytes(normalizeName(name)));
 const same = (a, b) => typeof a === 'string' && typeof b === 'string' && a.toLowerCase() === b.toLowerCase();
 const salt = (name, kind) => BigInt(keccak256(toHex(`q-squad-fleet:1:${name}:${kind}`)));
 const setter = (functionName, args) => encodeFunctionData({ abi: fleetResolverAbi, functionName, args });
+
+export function specialistRegistrationUri({ name, title, description, mcpUrl, registration }) {
+  const metadata = { type: 'https://eips.ethereum.org/EIPS/eip-8004#registration-v1', name: title, description,
+    services: [{ name: 'ENS', endpoint: normalizeName(name) }, { name: 'MCP', endpoint: mcpUrl }], active: true,
+    registrations: [{ agentId: Number(registration.agentId), agentRegistry: `eip155:${registration.chainId}:${registration.registry}` }] };
+  return `data:application/json;base64,${Buffer.from(JSON.stringify(metadata)).toString('base64')}`;
+}
+
+export function specialistRecords({ name, specialist, shared }) {
+  const records = [
+    ['setText', 'agent-context', specialist.context],
+    ['setText', 'agent-endpoint[mcp]', specialistEndpoint(shared.mcpUrl, specialist.label)],
+    ['setText', 'q-squad.keys', JSON.stringify(shared.keyFingerprints)],
+    ['setData', PAYMENT_PREFERENCE_KEY, encodePaymentPreference([{ chainId: shared.payment.chainId, asset: shared.payment.asset }])],
+  ].map(([functionName, key, value]) => setter(functionName, [dns(name), key, value]));
+  records.push(setter('setAddress', [dns(name), paymentCoinType(shared.payment.chainId), shared.payment.payTo]));
+  if (specialist.consent) {
+    const { chainId, expiresAt, signature } = specialist.consent, wallet = getAddress(specialist.wallet);
+    records.push(setter('setData', [dns(name), `accounts[${chainId}]`, encodeAbiParameters([{ type: 'address' }], [wallet])]),
+      setter('setData', [dns(name), `accounts[${chainId}][${wallet.toLowerCase()}]`, encodeAbiParameters([{ type: 'uint256' }, { type: 'bytes' }], [BigInt(expiresAt), signature])]));
+  }
+  return records;
+}
+
+async function readText(client, name, key) {
+  const normalized = normalizeName(name);
+  const call = encodeFunctionData({ abi: textAbi, functionName: 'text', args: [namehash(normalized), key] });
+  const [result] = await client.readContract({ address: client.chain.contracts.ensUniversalResolver.address, abi: universalAbi, functionName: 'resolve', args: [dns(normalized), call] });
+  return decodeFunctionResult({ abi: textAbi, functionName: 'text', data: result });
+}
+
+export async function nextFleetStep({ client, deployment = ENSV2_SEPOLIA, spec, progress = {} }) {
+  const fail = code => { throw new Error(code); };
+  if (await client.getChainId() !== deployment.chainId) fail('fleet_chain_mismatch');
+  const parent = normalizeName(spec.parent), labels = parent.split('.');
+  if (labels.length !== 2 || labels[1] !== 'eth') fail('fleet_parent_must_be_second_level');
+  const [parentLabel] = labels, owner = getAddress(spec.owner);
+  if (!spec.specialists.length || spec.specialists.length > 8 || spec.specialists.some(s => !LABEL.test(s.label) || !isAddress(s.wallet))) fail('fleet_spec_invalid');
+  const eth = { address: deployment.ethRegistry, abi: registryAbi };
+  const step = (id, to, data, extra = {}) => ({ id, to, data, value: 0n, signer: { kind: 'owner', address: owner }, ...extra });
+  const implementationOf = proxy => client.readContract({ address: deployment.factory, abi: factoryAbi, functionName: 'verifyContract', args: [proxy] });
+  const proxy = async (id, implementation, initialization, result) => {
+    const args = [implementation, salt(parent, id), initialization];
+    const { result: address } = await client.simulateContract({ account: owner, address: deployment.factory, abi: factoryAbi, functionName: 'deployProxy', args });
+    return step(`deploy:${id}`, deployment.factory, encodeFunctionData({ abi: factoryAbi, functionName: 'deployProxy', args }), { result: { ...result, address } });
+  };
+
+  if (!same(await client.readContract({ ...eth, functionName: 'findOwner', args: [parentLabel] }), owner)) fail('fleet_parent_owner_changed');
+  const parentResolver = await client.readContract({ ...eth, functionName: 'getResolver', args: [parentLabel] });
+  if (same(parentResolver, zeroAddress)) fail('fleet_parent_has_no_resolver');
+
+  let registry = await client.readContract({ ...eth, functionName: 'getSubregistry', args: [parentLabel] });
+  if (same(registry, zeroAddress)) {
+    if (!progress.registry) {
+      return proxy('registry', deployment.userRegistryImpl,
+        encodeFunctionData({ abi: registryAbi, functionName: 'initialize', args: [[{ account: owner, roleBitmap: FLEET_ROOT_ROLES }]] }), { kind: 'registry' });
+    }
+    const tokenId = await client.readContract({ ...eth, functionName: 'findTokenId', args: [parentLabel] });
+    return step('mount', deployment.ethRegistry, encodeFunctionData({ abi: registryAbi, functionName: 'setSubregistry', args: [tokenId, progress.registry] }));
+  }
+  if (!same(await implementationOf(registry), deployment.userRegistryImpl)) fail('fleet_registry_implementation');
+  const sub = { address: registry, abi: registryAbi };
+  const [back, backLabel] = await client.readContract({ ...sub, functionName: 'getParent' });
+  if (same(back, zeroAddress)) return step('link-parent', registry, encodeFunctionData({ abi: registryAbi, functionName: 'setParent', args: [deployment.ethRegistry, parentLabel] }));
+  if (!same(back, deployment.ethRegistry) || backLabel !== parentLabel) fail('fleet_parent_pointer_mismatch');
+  const canonical = await client.readContract({ address: deployment.universalHelper, abi: helperAbi, functionName: 'findCanonicalRegistry', args: [dns(parent)] });
+  if (!same(canonical, registry)) fail('fleet_not_canonical');
+  const expiry = await client.readContract({ ...eth, functionName: 'findExpiry', args: [parentLabel] });
+
+  const fleet = [];
+  for (const specialist of spec.specialists) {
+    const name = specialistName(specialist.label, parent), saved = progress.specialists?.[specialist.label] ?? {};
+    const wallet = getAddress(specialist.wallet);
+    let resolver = await client.readContract({ ...sub, functionName: 'getResolver', args: [specialist.label] });
+    const registered = !same(await client.readContract({ ...sub, functionName: 'findOwner', args: [specialist.label] }), zeroAddress);
+    if (!registered) {
+      resolver = saved.resolver;
+      if (!resolver) {
+        return proxy(`resolver:${specialist.label}`, deployment.permissionedResolverImpl, encodeFunctionData({ abi: fleetResolverAbi, functionName: 'initialize',
+          args: [[{ account: owner, roleBitmap: ALL_RESOLVER_ROLES }], specialistRecords({ name, specialist, shared: spec.shared })] }), { kind: 'resolver', label: specialist.label });
+      }
+      return step(`register:${specialist.label}`, registry, encodeFunctionData({ abi: registryAbi, functionName: 'register',
+        args: [specialist.label, owner, zeroAddress, resolver, SPECIALIST_ROLES, expiry] }));
+    }
+    if (same(resolver, zeroAddress) || !same(await implementationOf(resolver), deployment.permissionedResolverImpl)) fail('fleet_specialist_resolver');
+
+    let agentId = saved.agentId;
+    if (!agentId) {
+      const listed = parseFleet(await readText(client, parent, FLEET_KEY)).specialists.find(entry => entry.label === specialist.label);
+      if (listed && (await readText(client, name, registryRecordKey({ chainId: deployment.chainId, registry: deployment.identityRegistry, agentId: listed.agentId })))) agentId = listed.agentId;
+    }
+    const asSpecialist = (id, data, result) => ({ id, to: deployment.identityRegistry, value: 0n, data, signer: { kind: 'specialist', label: specialist.label, address: wallet }, ...(result ? { result } : {}) });
+    if (!agentId) return asSpecialist(`agent:${specialist.label}`, encodeFunctionData({ abi: agentRegistryAbi, functionName: 'register', args: [] }), { kind: 'agent', label: specialist.label, wallet });
+    const identity = { address: deployment.identityRegistry, abi: agentRegistryAbi };
+    if (!same(await client.readContract({ ...identity, functionName: 'ownerOf', args: [BigInt(agentId)] }), wallet)) fail('fleet_agent_owner_changed');
+    const uri = specialistRegistrationUri({ name, title: specialist.title, description: specialist.description, mcpUrl: specialistEndpoint(spec.shared.mcpUrl, specialist.label),
+      registration: { chainId: deployment.chainId, registry: deployment.identityRegistry, agentId } });
+    if (await client.readContract({ ...identity, functionName: 'tokenURI', args: [BigInt(agentId)] }) !== uri) {
+      return asSpecialist(`metadata:${specialist.label}`, encodeFunctionData({ abi: agentRegistryAbi, functionName: 'setAgentURI', args: [BigInt(agentId), uri] }));
+    }
+    const backlink = registryRecordKey({ chainId: deployment.chainId, registry: deployment.identityRegistry, agentId });
+    if (!(await readText(client, name, backlink))) {
+      return step(`backlink:${specialist.label}`, resolver, setter('setText', [dns(name), backlink, '1']));
+    }
+
+    if (specialist.writes) {
+      const grant = setter('setText', [dns(name), specialist.writes, '']);
+      const [, resource, roleBitmap] = await client.readContract({ address: resolver, abi: fleetResolverAbi, functionName: 'decodeSetter', args: [grant] });
+      if (!(await client.readContract({ address: resolver, abi: fleetResolverAbi, functionName: 'hasRoles', args: [resource, roleBitmap, wallet] }))) {
+        return step(`grant:${specialist.label}`, resolver, setter('grantSetterRoles', [grant, wallet]));
+      }
+    }
+    fleet.push({ label: specialist.label, agentId: String(agentId), handles: specialist.handles, name, resolver: getAddress(resolver), wallet, writes: specialist.writes ?? null });
+  }
+
+  const record = encodeFleet(fleet);
+  if (await readText(client, parent, FLEET_KEY) !== record) {
+    return step('publish-fleet', parentResolver, setter('setText', [dns(parent), FLEET_KEY, record]));
+  }
+  return { done: { parent, registry: getAddress(registry), parentResolver: getAddress(parentResolver), specialists: fleet } };
+}
