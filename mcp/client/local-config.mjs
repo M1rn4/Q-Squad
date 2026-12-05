@@ -2,11 +2,12 @@ import { mkdir, readFile, writeFile, link, rm } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
+import { generatePrivateKey } from 'viem/accounts';
 import defaultSeller from './seller.json' with { type: 'json' };
 import { createAnalyzerClient, discoverAnalyzer, selectPayee } from './sdk.mjs';
 import { BASE_SEPOLIA_NETWORK, BASE_SEPOLIA_USDC } from '../../payments/testnet.mjs';
 import { buyAgentReport } from './buyer.mjs';
+import { forgetSecret, readWallet, sealKey, unlockWallet } from './wallet.mjs';
 import { createEnsClient } from '../../ens/config.mjs';
 
 export { defaultSeller };
@@ -27,14 +28,15 @@ async function writePrivateOnce(path, value) {
 
 async function openLocalWallet(walletPath) {
   const existing = await readConfigIfPresent(walletPath);
-  if (existing) return privateKeyToAccount(existing.privateKey);
-  const privateKey = generatePrivateKey();
-  try { await writePrivateOnce(walletPath, { privateKey }); }
+  if (existing) return unlockWallet(existing);
+  const { address, wallet } = await sealKey(generatePrivateKey());
+  try { await writePrivateOnce(walletPath, wallet); }
   catch (error) {
+    forgetSecret(address);
     if (error.code !== 'EEXIST') throw error;
-    return privateKeyToAccount((await readConfigIfPresent(walletPath)).privateKey);
+    return readWallet(walletPath);
   }
-  return privateKeyToAccount(privateKey);
+  return { address };
 }
 
 export async function initClient({ file = 'client.json', baseUrl = 'http://127.0.0.1:3000', verifyHealth, pinSeller = true } = {}) {
@@ -56,7 +58,7 @@ export async function initClient({ file = 'client.json', baseUrl = 'http://127.0
 
 export async function loadClient(file = 'client.json', { source = 'sdk' } = {}) {
   const config = JSON.parse(await readFile(file, 'utf8'));
-  const wallet = config.walletPath ? JSON.parse(await readFile(config.walletPath, 'utf8')) : {};
+  const wallet = config.walletPath ? await readWallet(config.walletPath) : {};
   let seller = {};
   if (config.network === BASE_SEPOLIA_NETWORK) {
     const found = await discoverAnalyzer(defaultSeller.name, { ensClient: ensClient(), registration: defaultSeller.registration }).catch(() => null);
@@ -73,12 +75,12 @@ export async function loadBuyer(file, sellerPath) {
     readFile(file, 'utf8').then(JSON.parse), sellerPath ? readFile(sellerPath, 'utf8').then(JSON.parse) : defaultSeller,
   ]);
   if (typeof config.walletPath !== 'string') throw new Error('buyer_wallet_required');
-  const { privateKey } = JSON.parse(await readFile(config.walletPath, 'utf8'));
+  const { privateKey, address } = await readWallet(config.walletPath);
   const maxAmount = config.maxAmount;
   if (typeof maxAmount !== 'string' || !/^\d{1,18}$/.test(maxAmount) || BigInt(maxAmount) <= 0n) throw new Error('buyer_budget_required');
   const baseRpcUrl = process.env.BASE_SEPOLIA_RPC_URL ?? 'https://base-sepolia-rpc.publicnode.com';
   return { baseUrl: config.baseUrl, maxAmount, reportsDir: resolve(dirname(resolve(file)), 'analyses'),
-    address: privateKeyToAccount(privateKey).address,
+    address,
     buy({ resource, maxAmount: orderLimit = maxAmount, onProgress }) {
       if (BigInt(orderLimit) > BigInt(maxAmount)) throw new Error('buyer_budget_outside_configured_limit');
       return buyAgentReport({ ...config, privateKey, apiToken: config.apiToken ?? process.env.Q_SQUAD_API_TOKEN,
