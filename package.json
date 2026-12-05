@@ -15,6 +15,7 @@
   },
   "dependencies": {
     "@bloxchain/sdk": "2.0.2",
+    "@luxorai/sandbox": "1.9.1",
     "@noble/post-quantum": "0.7.1",
     "@x402/core": "2.33.0",
     "pg": "8.23.1",
