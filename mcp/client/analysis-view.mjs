@@ -1,7 +1,8 @@
 
 import { mkdir, writeFile } from 'node:fs/promises';
-import { relative, resolve } from 'node:path';
+import { resolve } from 'node:path';
 import { formatUnits } from 'viem';
+import { displayPath } from './paths.mjs';
 
 const kinds = { web: 'Website', repo: 'Code repository', agent: 'Agent (ENS name)', wallet: 'Wallet', backup: 'Encrypted backup' };
 
@@ -170,7 +171,6 @@ export async function saveReport(directory, result) {
     writeFile(`${base}.html`, renderHtml(summary)),
     writeFile(`${base}.json`, `${JSON.stringify(result.envelope, null, 2)}\n`),
   ]);
-  const shown = path => { const local = relative(process.cwd(), path); return local.startsWith('..') ? path : `./${local}`; };
-  const files = { html: shown(`${base}.html`), json: shown(`${base}.json`) };
+  const files = { html: displayPath(`${base}.html`), json: displayPath(`${base}.json`) };
   return { summary: { ...summary, files }, text: renderText(summary, files), files };
 }
