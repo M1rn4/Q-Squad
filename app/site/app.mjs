@@ -70,3 +70,133 @@ $('copy-recommendations').onclick = async () => {
     $('recommendation-copy-status').textContent = 'Clipboard unavailable. Download the signed JSON for the same steps.';
   }
 };
+function showReport(value) {
+  if (!currentUser || value.report.accountId !== currentUser.id) throw new Error('This analysis belongs to another account.');
+  envelope = value;
+  $('results').hidden = false;
+  $('verification').textContent = '';
+  $('report').textContent = JSON.stringify(value.report, null, 2);
+  showRecommendations(value.report.recommendations);
+  const payment = value.report.payment;
+  const paid = ['eip155:84532', 'eip155:31337'].includes(payment?.network) && /^0x[0-9a-f]{64}$/i.test(payment.transaction);
+  const baseSepolia = paid && payment.network === 'eip155:84532';
+  $('payment-receipt').hidden = !paid;
+  $('payment-transaction').hidden = !baseSepolia;
+  if (paid) {
+    const denomination = baseSepolia ? 'test USDC · Base Sepolia' : 'TEST · Local Anvil';
+    const transaction = baseSepolia ? '' : ` · Settlement ${payment.transaction}`;
+    $('payment-details').textContent = `${Number(payment.amount) / 1e6} ${denomination}${transaction}`;
+  }
+  if (baseSepolia) {
+    $('payment-transaction').href = `https://sepolia.basescan.org/tx/${payment.transaction}`;
+  } else $('payment-transaction').removeAttribute('href');
+  const backup = value.report.backup;
+  $('backup-panel').hidden = !backup;
+  $('backup-details').replaceChildren();
+  if (backup) {
+    for (const [label, text] of [
+      ['Result', backupOutcomes[backup.wrapping]], ['File', backup.file],
+      ['File-key protection', backup.wrapping === 'hybrid' ? 'ML-KEM-768 + X25519' : backup.stanzaTypes.join(', ')],
+      ['File SHA-256', backup.sha256],
+    ]) {
+      const term = document.createElement('dt'); term.textContent = label;
+      const detail = document.createElement('dd'); detail.textContent = text;
+      $('backup-details').append(term, detail);
+    }
+  }
+  const specialist = value.report.specialist;
+  $('specialist-panel').hidden = !specialist;
+  $('specialist-details').replaceChildren();
+  if (specialist) {
+    for (const [label, text] of [
+      ['ENS name', specialist.name], ['ERC-8004 agent ID', specialist.agentId],
+      ['Identity registry', specialist.registry], ['ENS block', specialist.ensBlock],
+      ['Paid at', specialist.payment ? `${specialist.treasury.address} · from ENS payment records` : null],
+      ['ParticleCS treasury', specialist.treasury.address], ['Treasury chain', chainNames[specialist.treasury.chainId] ?? 'Ethereum Sepolia'],
+      ['Verified factory', specialist.treasury.factory], ['Owner role', specialist.treasury.owner],
+      ['Recovery role', specialist.treasury.recovery], ['Treasury block', specialist.treasury.block],
+    ].filter(([, text]) => text)) {
+      const term = document.createElement('dt'); term.textContent = label;
+      const detail = document.createElement('dd'); detail.textContent = text;
+      $('specialist-details').append(term, detail);
+    }
+  }
+  $('checks').replaceChildren();
+  for (const check of value.report.checks) {
+    if (value.report.resource.type === 'web' && !check.id.startsWith('web.')) continue;
+    const row = document.createElement('tr');
+    const evidence = check.id === 'web.tls.hybrid_kex' && check.evidence?.group
+      ? `Negotiated ${check.evidence.group}` : check.reason;
+    for (const text of [check.id, check.status, evidence]) {
+      const cell = document.createElement('td'); cell.textContent = text;
+      if (text === check.status) cell.dataset.state = text;
+      row.append(cell);
+    }
+    $('checks').append(row);
+  }
+  $('metrics').replaceChildren();
+  const repository = value.report.repository;
+  $('repository-panel').hidden = !repository;
+  $('repository-details').replaceChildren();
+  if (repository) {
+    for (const [label, text] of [
+      ...(repository.url ? [['Repository', repository.url]] : []),
+      ['Git commit', repository.commit], ['Sampled file', repository.path], ['Source SHA-256', repository.sourceSha256], ['VM session', repository.sessionId],
+      ['Build', `${repository.compileStatus} · exit ${repository.exitCode}`], ['Compiler', repository.runtime],
+      ['Bytecode SHA-256', repository.artifactSha256], ['Inbound', repository.inboundEnabled ? 'Enabled' : 'Disabled'],
+      ['Outbound', repository.outboundEnabled ? 'Enabled' : 'Disabled'],
+      ['Egress probe', `${repository.egressProbe.destination} · ${repository.egressProbe.result}`],
+      ['Final VM state', repository.terminalState],
+    ]) {
+      const term = document.createElement('dt'); term.textContent = label;
+      const detail = document.createElement('dd'); detail.textContent = text ?? 'Not observed';
+      $('repository-details').append(term, detail);
+    }
+  }
+  const identity = value.report.agent?.identity;
+  $('identity-panel').hidden = identity?.status !== 'pass';
+  $('identity-details').replaceChildren();
+  if (identity?.status === 'pass') {
+    for (const [label, text] of [['ENS name', value.report.agent.name], ['Agent ID', identity.agentId], ['Registry', identity.registry], ['Identity owner', identity.owner],
+      ['Agent payment wallet', /^0x0{40}$/.test(identity.agentWallet ?? '') ? 'Not configured' : identity.agentWallet],
+      ['Metadata SHA-256', identity.metadataSha256]]) {
+      const term = document.createElement('dt'); term.textContent = label;
+      const detail = document.createElement('dd'); detail.textContent = text ?? 'Not observed';
+      $('identity-details').append(term, detail);
+    }
+  }
+  const treasuries = value.report.wallets?.filter(wallet => wallet.governance) ?? [];
+  $('treasury-panel').hidden = treasuries.length === 0;
+  $('treasury-details').replaceChildren();
+  for (const { address, chainId, blockNumber, governance } of treasuries) {
+    const details = document.createElement('dl'); details.className = 'identity-details';
+    for (const [label, text] of [['Account', address], ['Factory', governance.factory], ['Owner', governance.owner],
+      ['Recovery', governance.recovery], ['Broadcasters', governance.broadcasters.join(', ')], ['Block', blockNumber]]) {
+      const term = document.createElement('dt'); term.textContent = label;
+      const detail = document.createElement('dd'); detail.textContent = text;
+      if (label === 'Account' && explorers[chainId] && /^0x[0-9a-f]{40}$/i.test(address)) {
+        const link = document.createElement('a'); link.href = `${explorers[chainId]}/address/${address}`;
+        link.target = '_blank'; link.rel = 'noopener noreferrer'; link.textContent = address; detail.replaceChildren(link);
+      }
+      details.append(term, detail);
+    }
+    $('treasury-details').append(details);
+  }
+  const balances = value.report.wallets?.map(wallet => {
+    const check = wallet.checks.find(item => item.id === 'wallet.value_at_risk');
+    const amount = check?.evidence?.exposedBalanceWei;
+    return check?.status === 'pass' && typeof amount === 'string' && /^\d+$/.test(amount) ? amount : null;
+  });
+  const exposed = balances?.length && balances.every(amount => amount !== null) ? balances.reduce((sum, amount) => sum + BigInt(amount), 0n) : undefined;
+  const metrics = backup ? [] : repository ? [['Build', repository.compileStatus], ['Egress probe', repository.egressProbe.result], ['VM', repository.terminalState]] :
+    [['ENS identity', value.report.agent?.identity.status ?? '—'], ['Endpoint level', value.report.levels.endpoints ?? '—'], ['Treasury level', value.report.levels.treasury ?? '—']];
+  for (const [label, number] of metrics) {
+    const card = document.createElement('div'); card.className = 'metric';
+    const strong = document.createElement('strong'); strong.textContent = number;
+    const span = document.createElement('span'); span.textContent = label;
+    card.append(strong, span); $('metrics').append(card);
+  }
+  $('status').textContent = `Analysis ${value.report.id}${exposed !== undefined ? ` · Observed exposed native balance: ${Number(exposed) / 1e18} test ETH (tokens excluded).` : ''}`;
+  $('download').href = `/r/${value.report.id}.json`;
+  history.replaceState(null, '', `/r/${value.report.id}`);
+}
