@@ -206,6 +206,76 @@ export function createApp({ signer = createLocalSigner(), ens, scanner, walletAn
           source: 'api', resourceUrl: `${expectedOrigin}/scan`, onPayment: receipt => res.setHeader('PAYMENT-RESPONSE', Buffer.from(JSON.stringify(receipt)).toString('base64')),
         }));
       }
+      if (!principal) { res.setHeader('WWW-Authenticate', 'Bearer realm="q-squad"'); return send(401, { error: 'authentication_required' }); }
+      if (req.method === 'GET' && path === '/auth/me') return send(200, { user: principal.user, credential: principal.kind });
+      if (req.method === 'POST' && path === '/auth/logout') {
+        sessionOnly(principal); await accounts.logout(principal);
+        res.setHeader('Set-Cookie', sessionCookie('', secure));
+        return send(200, { signedOut: true });
+      }
+      if (req.method === 'POST' && path === '/auth/keys/rotate') {
+        sessionOnly(principal);
+        await limit(`${principal.user.id}:key-rotation`, 5);
+        const result = await accounts.rotateKeys(principal.user.id, (await jsonBody(req)).accessKey);
+        res.setHeader('Set-Cookie', sessionCookie('', secure));
+        return send(200, result);
+      }
+      if (path.startsWith('/auth/device/')) {
+        sessionOnly(principal);
+        await limit(`${principal.user.id}:device-approval`, 20);
+        if (req.method === 'GET' && path === '/auth/device/info') return send(200, await accounts.deviceInfo(url.searchParams.get('code')));
+        if (req.method === 'POST' && path === '/auth/device/approve') return send(200, await accounts.approveDevice(principal.user.id, (await jsonBody(req)).userCode));
+      }
+      if (path === '/api/agents' || path.startsWith('/api/agents/')) {
+        sessionOnly(principal);
+        if (req.method === 'GET' && path === '/api/agents') return send(200, { items: await accounts.listTokens(principal.user.id) });
+        if (req.method === 'POST' && path === '/api/agents') {
+          await limit(`${principal.user.id}:agent-token`, 10);
+          const input = await jsonBody(req);
+          return send(200, await accounts.createToken(principal.user.id, input.name, input.scopes));
+        }
+        if (req.method === 'DELETE' && /^\/api\/agents\/[0-9a-f-]{36}$/.test(path)) {
+          const revoked = await accounts.revokeToken(principal.user.id, path.split('/').at(-1));
+          return send(revoked ? 200 : 404, revoked ? { revoked: true } : { error: 'agent_not_found' });
+        }
+      }
+      if (req.method === 'GET' && path === '/api/reports') {
+        requireScope(principal, 'reports:read');
+        return send(200, await reports.list(principal.user.id, {
+        limit: Number(url.searchParams.get('limit') ?? 25), cursor: url.searchParams.get('cursor'),
+        }));
+      }
+      if (mcpDoor) {
+        if (principal.kind !== 'agent') throw new HttpError(403, 'agent_credential_required');
+        return await handleMcp(req, res, {
+          scan: (input, onPayment) => {
+            if (input.profile === 'full' && !hostedCheckout && !(repositoryAnalyzer && input.resource.startsWith('repo:'))) {
+              throw new HttpError(422, 'full_scan_requires_paid_http_client');
+            }
+            return performScan(principal, input, { source: 'mcp', onPayment, resourceUrl: 'mcp://tool/analyze_resource', door });
+          },
+          repositoryTarget: repositoryAnalyzer ? repositoryTarget : undefined,
+          backupTargets: BACKUP_DEMO_TARGETS.filter(target => fullAllowlist.includes(target)),
+          getReport: id => { requireScope(principal, 'reports:read'); return reports.get(principal.user.id, id); },
+          listReports: options => { requireScope(principal, 'reports:read'); return reports.list(principal.user.id, options); },
+          verify: envelope => verifyReport(envelope, { trustedFingerprint: signer.fingerprint, trustedPqFingerprint: signer.pqFingerprint }),
+        });
+      }
+      if (req.method === 'POST' && path === '/scan') {
+        const input = await jsonBody(req);
+        const header = req.headers['payment-signature'];
+        const payment = header ? JSON.parse(Buffer.from(header, 'base64').toString('utf8')) : undefined;
+        const source = principal.kind === 'session' ? 'web' : ['mcp', 'cli', 'sdk'].includes(req.headers['x-pq-client']) ? req.headers['x-pq-client'] : 'api';
+        return send(200, await performScan(principal, { resource: input.resource, profile: input.profile, payment }, {
+          source, resourceUrl: `${expectedOrigin}/scan`, onPayment: receipt => res.setHeader('PAYMENT-RESPONSE', Buffer.from(JSON.stringify(receipt)).toString('base64')),
+        }));
+      }
+      const match = /^\/r\/([0-9a-f-]{36})\.json$/.exec(path);
+      if (req.method === 'GET' && match) {
+        requireScope(principal, 'reports:read');
+        const report = await reports.get(principal.user.id, match[1]);
+        return send(report ? 200 : 404, report ?? { error: 'report_not_found' });
+      }
       return send(404, { error: 'not_found' });
     } catch (error) {
       if (res.headersSent) return res.end();
