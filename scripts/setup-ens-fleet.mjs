@@ -27,6 +27,8 @@ const SPECIALISTS = [
     description: 'Observes the TLS and HTTPS configuration of a public website and reports what a quantum computer would break and how to fix it.' },
   { label: 'repo', handles: ['repo'], writes: 'agent-context', title: 'Q-Squad · Code specialist',
     description: 'Builds a sample of a GitHub repository in an isolated VM and reports the quantum-breakable cryptography it uses and how to migrate.' },
+  { label: 'backup', handles: ['backup'], writes: 'agent-context', title: 'Q-Squad · Backup specialist',
+    description: 'Reads the header of an encrypted backup in the age format and reports whether a quantum computer could unwrap its file key and how to fix it.' },
 ];
 const context = (specialist, parent) => [
   `${specialistName(specialist.label, parent)} is a specialist of ${parent}. It takes ${specialist.handles.join(' and ')} targets.`,
@@ -77,8 +79,8 @@ let keys = fork ? {} : await read(keysPath).catch(() => ({}));
 const live = fork ? await read(`${dir}/ens-fleet-evidence.json`).catch(() => null) : null;
 const state = await read(statePath).catch(() => live?.wallets ?
   { progress: live.progress, receipts: [], consents: live.consents, wallets: live.wallets, boundaryProved: live.boundaryProved } : { progress: {}, receipts: [] });
-if ((fork && !live?.wallets) || execute) {
-  for (const { label } of SPECIALISTS) keys[label] ??= generatePrivateKey();
+if (fork || execute) {
+  for (const { label } of SPECIALISTS) if (execute || !state.wallets?.[label]) keys[label] ??= generatePrivateKey();
   if (execute) await writeFile(keysPath, `${JSON.stringify(keys, null, 2)}\n`, { mode: 0o600 });
 }
 const accounts = Object.fromEntries(Object.entries(keys).map(([label, key]) => [label, privateKeyToAccount(key)]));
