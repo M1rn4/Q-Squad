@@ -1,6 +1,6 @@
 import { build } from 'esbuild';
 import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 
@@ -8,7 +8,7 @@ const output = resolve(process.argv[2] ?? 'dist');
 await mkdir(output, { recursive: true });
 const stage = await mkdtemp(join(output, '.pack-'));
 try {
-  const manifest = JSON.parse(await readFile('mcp/client/package.json', 'utf8'));
+  const { private: _, ...manifest } = JSON.parse(await readFile('mcp/client/package.json', 'utf8'));
   const { dependencies } = JSON.parse(await readFile('package.json', 'utf8'));
   const entryPoints = ['cli', 'sdk', 'buyer', 'local-config'].map(name => `mcp/client/${name}.mjs`);
   const { metafile } = await build({ entryPoints, outdir: join(stage, 'dist'), bundle: true, packages: 'external',
@@ -27,6 +27,7 @@ try {
     ...manifest, bin: { 'q-squad': './dist/cli.mjs' }, exports, files: ['dist'],
     engines: { node: '>=24' }, dependencies: runtime,
   }, null, 2));
+  for (const file of ['README.md', 'LICENSE']) await copyFile(file, join(stage, file));
   const { stdout } = await promisify(execFile)('npm', ['pack', '--json', '--ignore-scripts', '--cache', join(stage, 'cache'),
     '--pack-destination', output], { cwd: stage });
   const [packageFile] = JSON.parse(stdout);
