@@ -5,11 +5,12 @@ import { BlockList, isIP } from 'node:net';
 
 const blocked4 = new BlockList(), blocked6 = new BlockList();
 const hybridGroup = 'X25519MLKEM768';
+const curves = { prime256v1: 'P-256', secp384r1: 'P-384', secp521r1: 'P-521' };
 for (const [ip, bits] of [['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16], ['172.16.0.0', 12], ['192.0.0.0', 24], ['192.168.0.0', 16], ['198.18.0.0', 15], ['224.0.0.0', 4], ['240.0.0.0', 4]]) blocked4.addSubnet(ip, bits, 'ipv4');
 for (const [ip, bits] of [['::', 128], ['::1', 128], ['::ffff:0:0', 96], ['fc00::', 7], ['fe80::', 10], ['ff00::', 8], ['2001:db8::', 32]]) blocked6.addSubnet(ip, bits, 'ipv6');
 export const isPublicAddress = ip => isIP(ip) === 4 ? !blocked4.check(ip, 'ipv4') : isIP(ip) === 6 ? !blocked6.check(ip, 'ipv6') : false;
 
-export async function scanWeb(value, { allowPrivateHosts = [], allowPrivateOrigins, ca, timeout = 4000 } = {}) {
+async function resolveTarget(value, { allowPrivateHosts = [], allowPrivateOrigins, ca, timeout = 4000 } = {}) {
   const url = new URL(value);
   const host = url.hostname.replace(/^\[|\]$/g, '');
   const local = allowPrivateOrigins ? allowPrivateOrigins.includes(url.origin) : allowPrivateHosts.includes(host);
@@ -21,7 +22,11 @@ export async function scanWeb(value, { allowPrivateHosts = [], allowPrivateOrigi
   ]).finally(() => clearTimeout(lookupTimer));
   if (!records.length || (!local && records.some(r => !isPublicAddress(r.address)))) throw new Error('private_scan_target');
   const pinned = records.find(record => record.family === 4) ?? records[0];
-  const options = { host: pinned.address, port: Number(url.port || 443), servername: host, ca, rejectUnauthorized: true };
+  return { url, host, timeout, options: { host: pinned.address, port: Number(url.port || 443), servername: host, ca, rejectUnauthorized: true } };
+}
+
+export async function scanWeb(value, settings) {
+  const { url, timeout, options } = await resolveTarget(value, settings);
   const handshake = (version, group) => new Promise(resolve => {
     let socket;
     try {
@@ -57,4 +62,24 @@ export async function scanWeb(value, { allowPrivateHosts = [], allowPrivateOrigi
     { id: 'web.tls.tls12_fallback', status: v12.connected ? 'pass' : 'not_observed', reason: v12.connected ? 'tls12_negotiated' : 'tls12_not_negotiated' },
     { id: 'web.http.hsts', status: hsts.observed ? (hsts.enabled ? 'pass' : 'fail') : 'not_observed', reason: hsts.observed ? (hsts.enabled ? 'hsts_enabled' : 'hsts_missing_or_disabled') : 'http_not_observed' },
   ];
+}
+
+export async function inspectCertificateKey(value, settings) {
+  const { host, timeout, options } = await resolveTarget(value, settings);
+  const certificate = await new Promise((resolve, reject) => {
+    const socket = tls.connect(options);
+    const timer = setTimeout(() => socket.destroy(new Error('scan_timeout')), timeout);
+    socket.once('secureConnect', () => { clearTimeout(timer); const peer = socket.getPeerX509Certificate(); socket.destroy(); resolve(peer); });
+    socket.once('error', error => { clearTimeout(timer); reject(error); });
+  });
+  if (!certificate) throw new Error('certificate_not_observed');
+  const key = certificate.publicKey, details = key.asymmetricKeyDetails ?? {};
+  const postQuantum = /^(ml-dsa|slh-dsa)/.test(key.asymmetricKeyType);
+  return {
+    reason: postQuantum ? 'certificate_key_post_quantum' : 'certificate_key_classical',
+    host, keyType: key.asymmetricKeyType, keySize: details.modulusLength ?? null, curve: curves[details.namedCurve] ?? details.namedCurve ?? null,
+    signatureAlgorithm: certificate.signatureAlgorithm ?? null,
+    issuer: certificate.issuer.split('\n').filter(part => /^(O|CN)=/.test(part)).join(', '),
+    validTo: certificate.validToDate.toISOString(), fingerprint256: certificate.fingerprint256,
+  };
 }
