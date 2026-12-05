@@ -332,3 +332,148 @@ function showCredentials(result, description) {
   $('credentials-description').textContent = `${description} Account: ${result.user.id}`;
   $('new-access-key').value = result.accessKey; $('new-recovery-key').value = result.recoveryKey;
 }
+$('create-account').onclick = async () => {
+  $('create-account').disabled = true;
+  const generation = ++authGeneration;
+  try {
+    const result = await request('/auth/register', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    if (generation === authGeneration) showCredentials(result, 'Your account is ready. Save both keys before continuing.');
+  } catch (error) { $('auth-status').textContent = error.message; }
+  finally { $('create-account').disabled = false; }
+};
+$('keys-saved').onchange = () => { $('saved-sign-in').disabled = !$('keys-saved').checked; };
+$('download-keys').onclick = () => {
+  if (!pendingCredentials) return;
+  const { user, accessKey, recoveryKey } = pendingCredentials;
+  const blob = new Blob([`Q-Squad account keys\nAccount: ${user.id}\nService: ${location.origin}\nAccess key: ${accessKey}\nRecovery key: ${recoveryKey}\n\nKeep private. Store recovery separately. Never share these keys with an agent.\n`], { type: 'text/plain' });
+  const link = document.createElement('a'), url = URL.createObjectURL(blob);
+  link.href = url; link.download = `q-squad-account-${user.id.slice(0, 8)}.txt`; link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+};
+$('saved-sign-in').onclick = async () => {
+  if (!pendingCredentials || !$('keys-saved').checked) return;
+  $('saved-sign-in').disabled = true;
+  const generation = ++authGeneration;
+  try {
+    const result = await request('/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ accessKey: pendingCredentials.accessKey }) });
+    if (generation === authGeneration) await enterWorkspace(result.user);
+  } catch (error) { $('credentials-status').textContent = error.message; }
+  finally { $('saved-sign-in').disabled = !$('keys-saved').checked; }
+};
+$('auth-form').onsubmit = async event => {
+  event.preventDefault(); $('auth-submit').disabled = true;
+  const generation = ++authGeneration;
+  try {
+    const result = await request('/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ accessKey: $('access-key').value.trim() }) });
+    if (generation === authGeneration) await enterWorkspace(result.user);
+  } catch (error) { $('auth-status').textContent = error.message; }
+  finally { $('auth-submit').disabled = false; }
+};
+$('recover-toggle').onclick = () => { $('recovery-form').hidden = !$('recovery-form').hidden; };
+$('recovery-form').onsubmit = async event => {
+  event.preventDefault();
+  const button = $('recovery-form').querySelector('button'); button.disabled = true;
+  const generation = ++authGeneration;
+  try {
+    const result = await request('/auth/recover', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ recoveryKey: $('recovery-key').value.trim() }) });
+    if (generation === authGeneration) showCredentials(result, 'Account recovered. Previous keys, sessions and connections have been revoked.');
+  } catch (error) { $('auth-status').textContent = error.message; }
+  finally { button.disabled = false; }
+};
+$('rotate-keys-form').onsubmit = async event => {
+  event.preventDefault();
+  const button = $('rotate-keys-form').querySelector('button'); button.disabled = true;
+  const generation = ++authGeneration;
+  try {
+    const result = await request('/auth/keys/rotate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ accessKey: $('current-access-key').value.trim() }) });
+    if (generation === authGeneration) showCredentials(result, 'Keys rotated. Previous keys, sessions and connections have been revoked.');
+  } catch (error) { $('security-status').textContent = error.message; }
+  finally { button.disabled = false; }
+};
+$('sign-out').onclick = async () => {
+  try { await request('/auth/logout', { method: 'POST' }); showSignedOut(); history.replaceState(null, '', '/'); }
+  catch (error) { $('auth-status').textContent = error.message; }
+};
+$('refresh-reports').onclick = () => run(() => loadHistory());
+$('more-reports').onclick = () => run(() => loadHistory({ append: true }));
+$('connection-form').onsubmit = event => { event.preventDefault(); run(reviewConnection); };
+$('connection-code').oninput = () => { reviewedConnectionCode = null; $('connection-review').hidden = true; };
+$('approve-connection').onclick = () => run(async () => {
+  if (!reviewedConnectionCode) throw new Error('Review the connection code before approving.');
+  await request('/auth/device/approve', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ userCode: reviewedConnectionCode }) });
+  reviewedConnectionCode = null;
+  $('connection-review').hidden = true; $('connection-status').textContent = 'Connection approved. Return to your client to finish. Its analyses will appear in My analyses.';
+});
+$('agent-token-form').onsubmit = event => {
+  event.preventDefault(); run(async () => {
+    const account = currentUser?.id;
+    $('agent-token').value = ''; $('token-result').hidden = true;
+    const result = await request('/api/agents', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: $('agent-name').value }) });
+    if (currentUser?.id !== account) return;
+    $('agent-token').value = result.token; $('token-result').hidden = false; $('agent-status').textContent = 'Token created. It will not be shown again.';
+    await loadAgents();
+  });
+};
+setInterval(() => {
+  if (currentUser && !document.hidden) Promise.all([historyExpanded ? Promise.resolve() : loadHistory(), loadAgents()]).catch(error => { $('status').textContent = error.message; });
+}, 15_000);
+const initialGeneration = authGeneration;
+request('/auth/me').then(result => { if (authGeneration === initialGeneration) return enterWorkspace(result.user); }).catch(error => {
+  if (authGeneration !== initialGeneration) return;
+  if (error.status === 401 && !currentUser) return;
+  showSignedOut(); if (error.status !== 401) $('auth-status').textContent = error.message;
+});
+
+async function loadAgentProfile() {
+  const response = await fetch('/api/agent');
+  if (!response.ok) return;
+  const agent = await response.json();
+  const row = (label, text, href) => {
+    const term = document.createElement('dt'); term.textContent = label;
+    const detail = document.createElement('dd');
+    if (href && text) { const link = document.createElement('a'); link.href = href; link.target = '_blank'; link.rel = 'noopener noreferrer'; link.textContent = text; detail.append(link); }
+    else detail.textContent = text ?? 'Not published';
+    $('agent-profile-details').append(term, detail);
+  };
+  const ensExplorer = explorers[agent.ens.chainId];
+  const pay = agent.payment.selected, treasury = agent.treasury, checkout = agent.checkout;
+  $('agent-profile-name').textContent = agent.name;
+  $('agent-profile-details').replaceChildren();
+  row('ENS resolver', agent.ens.resolver, ensExplorer && agent.ens.resolver ? `${ensExplorer}/address/${agent.ens.resolver}` : null);
+  row('ERC-8004 registration', agent.identity.status === 'pass' ? `Agent #${agent.identity.agentId} · linked in both directions` : `Not verified (${agent.identity.reason})`,
+    ensExplorer && agent.identity.registry ? `${ensExplorer}/address/${agent.identity.registry}` : null);
+  row('MCP endpoint', agent.endpoints.find(endpoint => endpoint.protocol === 'mcp')?.url);
+  for (const specialist of agent.fleet?.specialists ?? []) {
+    row(`Specialist · ${specialist.handles.join(', ')}`, specialist.hireable ?
+      `${specialist.name} · Agent #${specialist.agentId} · own resolver and endpoint${specialist.accounts?.some(account => account.verified) ? ' · operating wallet listed with its signed consent' : ''} · hired for these targets` :
+      `${specialist.name} · not in ENS right now (${specialist.reason}) · orders refused`,
+      ensExplorer && specialist.hireable ? `${ensExplorer}/address/${specialist.resolver}` : null);
+  }
+  if (agent.fleet?.status === 'malformed') row('Specialists', 'The fleet record cannot be read · orders refused');
+  row('Analysis signing keys', agent.reportSigningKeys.publishedInEns.length ?
+    `${agent.reportSigningKeys.publishedInEns.map(key => `${key.slice(0, 16)}…`).join(' · ')} · ${agent.reportSigningKeys.match ? 'same keys the service signs with' : 'DIFFERENT from the service keys'}` : null);
+  row('Accepts', pay ? `USDC on ${chainNames[84532]} · ENSIP-31 payment-preference` : null);
+  row('Pay to', pay?.payTo, pay ? `${explorers[84532]}/address/${pay.payTo}` : null);
+  row('Quoted recipient', checkout ? `${checkout.payTo} · ${checkout.matchesEns ? 'matches ENS' : `set by ${checkout.recipientSource}`}` : 'Checkout not available');
+  if (treasury?.factory) {
+    row('Treasury', `ParticleCS governed account on ${chainNames[treasury.chainId] ?? treasury.chainId}`, `${explorers[treasury.chainId]}/address/${treasury.address}`);
+    row('Owner · Recovery', `${treasury.owner} · ${treasury.recovery}`);
+    row('Broadcaster', treasury.broadcasters.join(', '));
+    const policy = treasury.policy, agentKey = policy?.agents.find(entry => entry.may.includes('EXECUTE_TIME_DELAY_REQUEST'));
+    if (policy) {
+      const usdcOnly = policy.transferTargets.length === 1 && policy.transferTargets[0].toLowerCase() === pay?.asset.toLowerCase();
+      row('Payout rules', [
+        usdcOnly ? 'Only test USDC may leave' : `${policy.transferTargets.length} transfer target(s) allowed`,
+        agentKey ? `agent key ${agentKey.wallets[0]} may only request; each request waits ${Math.round(Number(policy.reviewWindowSec) / 3600)} h for the owner` : 'no agent key may request payouts',
+        `${policy.pendingPayouts} request(s) waiting`].join(' · '));
+    }
+    if (treasury.testUsdcBalance !== null) row('Collected', `${(Number(treasury.testUsdcBalance) / 1e6).toFixed(2)} test USDC`);
+  } else if (treasury) row('Treasury', `${treasury.type} account, no ParticleCS governance observed`);
+  row('Price', checkout ? `${(Number(checkout.amount) / 1e6).toFixed(2)} test USDC per analysis · x402` : null);
+  $('agent-profile-status').textContent = `ENS block ${agent.ens.block} · observed ${new Date(agent.observedAt).toLocaleString()}`;
+  $('agent-profile').hidden = false;
+  if (location.pathname === '/agent') $('agent-profile').scrollIntoView();
+}
+loadAgentProfile().catch(() => {});
+
+request('/health').then(health => { $('environment-badge').textContent = health.mode === 'hosted-preview' ? 'TESTNET PREVIEW' : 'LOCAL · TESTNET'; }).catch(() => {});
