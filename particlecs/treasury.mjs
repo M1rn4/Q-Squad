@@ -217,3 +217,97 @@ export async function payoutWithOwnerMetaTx(ctx, { ownerWallet, broadcasterWalle
   const summary = await relayMetaTx(ctx, { broadcasterWallet, metaTx, method: 'requestAndApproveExecution', gas, gasFloor: GAS.payout + innerGasLimit });
   return settlePayout(ctx, summary, { to, amount, before, label: 'owner meta-tx payout' });
 }
+
+const describeRecord = record => {
+  const [to, amount] = same(record.params.executionSelector, TRANSFER_SELECTOR) ? decodeAbiParameters(TRANSFER_ARGS, record.params.executionParams) : [];
+  return { txId: record.txId.toString(), status: txStatusName(record.status), requester: record.params.requester, target: record.params.target,
+    selector: record.params.executionSelector, to, amount: amount?.toString(), releaseTime: record.releaseTime.toString(),
+    releaseTimeIso: new Date(Number(record.releaseTime) * 1000).toISOString() };
+};
+
+export async function readPayout(ctx, txId, readAs) {
+  const reader = new GuardController(ctx.publicClient, undefined, ctx.account, chainOf(ctx), readAs);
+  return describeRecord(await reader.getTransaction(BigInt(txId)));
+}
+
+export async function requestPayout(ctx, { agentWallet, to, amount, innerGasLimit = DEFAULT_INNER_GAS_LIMIT, gas }) {
+  const agent = agentWallet.account.address;
+  const guard = new GuardController(ctx.publicClient, agentWallet, ctx.account, chainOf(ctx));
+  const args = [ctx.token, 0n, TRANSFER_SELECTOR, transferParams(to, amount), innerGasLimit, ERC20_TRANSFER_OPERATION];
+  const limit = await gasFor(ctx, { wallet: agentWallet, functionName: 'executeWithTimeLock', args, floor: GAS.request, gas });
+  const sent = await guard.executeWithTimeLock(...args, { from: agent, gas: limit });
+  const summary = summarize(ctx, await wait(ctx, sent.hash));
+  if (summary.status !== 'success' || summary.txId === undefined) throw new Error(`payout request failed: ${summary.hash}`);
+  return { ...summary, record: await readPayout(ctx, summary.txId, agent) };
+}
+
+export async function cancelPayout(ctx, { ownerWallet, txId, gas }) {
+  const guard = new GuardController(ctx.publicClient, ownerWallet, ctx.account, chainOf(ctx));
+  const limit = await gasFor(ctx, { wallet: ownerWallet, functionName: 'cancelTimeLockExecution', args: [BigInt(txId)], floor: GAS.cancel, gas });
+  const sent = await guard.cancelTimeLockExecution(BigInt(txId), { from: ownerWallet.account.address, gas: limit });
+  return requireInner(summarize(ctx, await wait(ctx, sent.hash)), 'CANCELLED', 'cancel payout');
+}
+
+export async function approvePayoutAfterDelay(ctx, { ownerWallet, txId, gas }) {
+  const record = await readPayout(ctx, txId, ownerWallet.account.address);
+  const to = record.to, amount = BigInt(record.amount);
+  const before = { account: await balanceOf(ctx, ctx.account), recipient: await balanceOf(ctx, to) };
+  const guard = new GuardController(ctx.publicClient, ownerWallet, ctx.account, chainOf(ctx));
+  const limit = await gasFor(ctx, { wallet: ownerWallet, functionName: 'approveTimeLockExecution', args: [BigInt(txId)], floor: GAS.payout + DEFAULT_INNER_GAS_LIMIT, gas });
+  const sent = await guard.approveTimeLockExecution(BigInt(txId), { from: ownerWallet.account.address, gas: limit });
+  return settlePayout(ctx, summarize(ctx, await wait(ctx, sent.hash)), { to, amount, before, label: 'delayed approval' });
+}
+
+export async function approvePayoutWithOwnerMetaTx(ctx, { ownerWallet, broadcasterWallet, txId, gas, ttlSeconds }) {
+  const record = await readPayout(ctx, txId, ownerWallet.account.address);
+  const to = record.to, amount = BigInt(record.amount);
+  const before = { account: await balanceOf(ctx, ctx.account), recipient: await balanceOf(ctx, to) };
+  const metaTx = await signOwnerMetaTx(ctx, { ownerWallet, ttlSeconds, txId, action: A.SIGN_META_APPROVE, handlerSelector: GUARD.APPROVE_TIMELOCK_EXECUTION_META_SELECTOR });
+  const summary = await relayMetaTx(ctx, { broadcasterWallet, metaTx, method: 'approveTimeLockExecutionWithMetaTx', gas, gasFloor: GAS.payout + DEFAULT_INNER_GAS_LIMIT });
+  return settlePayout(ctx, summary, { to, amount, before, label: 'owner meta-tx approval' });
+}
+
+export async function attemptAccountCall(ctx, { wallet, functionName, args, send = true, gas = GAS.attempt }) {
+  const request = { address: ctx.account, abi: basicAccountAbi, functionName, args, account: wallet.account };
+  let refusal;
+  try { await ctx.publicClient.simulateContract(request); } catch (error) { refusal = explainError(error, { abi: ALL_ERROR_ABI }); }
+  if (!refusal) return { reverted: false, caller: wallet.account.address, functionName };
+  const out = { reverted: true, caller: wallet.account.address, functionName, errorName: refusal.errorName, selector: refusal.selector ?? refusal.raw?.slice(0, 10),
+    args: Object.fromEntries(Object.entries(refusal.args ?? {}).map(([key, value]) => [key, typeof value === 'bigint' ? value.toString() : value])), raw: refusal.raw };
+  if (!send || refusal.kind !== 'revert') return out;
+  const hash = await wallet.writeContract({ ...request, chain: chainOf(ctx), gas });
+  const receipt = await wait(ctx, hash);
+  return { ...out, hash, status: receipt.status, gasUsed: receipt.gasUsed.toString() };
+}
+
+export const attemptPayoutRequest = (ctx, { wallet, to, amount, token = ctx.token, innerGasLimit = DEFAULT_INNER_GAS_LIMIT, send, gas }) =>
+  attemptAccountCall(ctx, { wallet, send, gas, functionName: 'executeWithTimeLock', args: [token, 0n, TRANSFER_SELECTOR, transferParams(to, amount), innerGasLimit, ERC20_TRANSFER_OPERATION] });
+
+export const attemptPayoutApproval = (ctx, { wallet, txId, send, gas }) =>
+  attemptAccountCall(ctx, { wallet, send, gas, functionName: 'approveTimeLockExecution', args: [BigInt(txId)] });
+
+export async function readTreasuryPolicy(publicClient, account, token, { readAs, chain } = {}) {
+  const ctx = { publicClient, account, token, chain };
+  const open = new GuardController(publicClient, undefined, account, chainOf(ctx));
+  const [owner, broadcasters, recovery, timeLockPeriodSec] = await Promise.all([open.owner(), open.getBroadcasters(), open.getRecovery(), open.getTimeLockPeriodSec()]);
+  const sender = readAs ?? owner;
+  const reader = new GuardController(publicClient, undefined, account, chainOf(ctx), sender);
+  const roles = [];
+  for (const roleHash of await reader.getSupportedRoles()) {
+    const [rawInfo, wallets, permissions] = await Promise.all([reader.getRole(roleHash), reader.getAuthorizedWallets(roleHash), reader.getActiveRolePermissions(roleHash)]);
+    const info = roleInfo(rawInfo);
+    roles.push({ roleHash, name: info.roleName, isProtected: info.isProtected, maxWallets: info.maxWallets.toString(), wallets,
+      transferActions: actionsOf(permissions.find(row => same(row.functionSelector, TRANSFER_SELECTOR))?.grantedActionsBitmap ?? 0).map(txActionName),
+      grants: permissions.map(row => ({ selector: row.functionSelector, actions: actionsOf(row.grantedActionsBitmap).map(txActionName) })) });
+  }
+  const pendingIds = await reader.getPendingTransactions();
+  const pending = [];
+  for (const txId of pendingIds) pending.push(describeRecord(await reader.getTransaction(txId)));
+  const custom = roles.filter(role => !role.isProtected);
+  const whitelistedTransferTargets = await reader.getFunctionWhitelistTargets(TRANSFER_SELECTOR);
+  return { account, token, readAs: sender, owner, broadcasters, recovery, timeLockPeriodSec: timeLockPeriodSec.toString(),
+    transferSelector: TRANSFER_SELECTOR, whitelistedTransferTargets,
+    tokenWhitelisted: whitelistedTransferTargets.some(target => same(target, token)),
+    agentRoles: custom.map(role => ({ name: role.name, roleHash: role.roleHash, wallets: role.wallets, transferActions: role.transferActions })),
+    roles, pendingCount: pending.length, pending, tokenBalance: (await balanceOf(ctx, account)).toString() };
+}
