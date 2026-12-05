@@ -17,6 +17,24 @@ const rules = {
     action: 'Keep the hybrid recipients configured for future backups and store recovery keys separately.',
     verification: 'Restore a copy with the recovery key in your own environment and compare it against the expected data.',
   },
+  backup_classical_copy_retained: {
+    priority: 'medium', kind: 'review', title: 'Retire the classical copy of this backup',
+    finding: 'Another registered copy of this backup still wraps its file key with X25519 only. Anyone who kept that copy can attack the classical path later.',
+    action: 'Find every retained copy made for the old recipients. Delete them under your retention policy or re-encrypt them for the hybrid recipients.',
+    verification: 'Compare the SHA-256 of each retained copy with the hybrid copy listed in this analysis and inspect its header.',
+  },
+  backup_hybrid_copy_available: {
+    priority: 'medium', kind: 'fix', title: 'Switch restores to the hybrid copy',
+    finding: 'A copy of this backup with ML-KEM-768 + X25519 wrapping is already registered.',
+    action: 'Run a local restore test from the hybrid copy, point restore procedures at it and retire the classical copy.',
+    verification: 'Restore from the hybrid copy and compare the result with the expected data.',
+  },
+  certificate_key_classical: {
+    priority: 'low', kind: 'review', title: 'Track post-quantum certificates for this host',
+    finding: 'The certificate the server presents proves its identity with a classical public key. A quantum-capable attacker could forge that proof. Traffic recorded today is not exposed by it.',
+    action: 'Ask the certificate authority or CDN that issues this certificate when ML-DSA certificates will be offered. Keep certificate lifetimes short and renewal automated so the key type can change without downtime.',
+    verification: 'Read the certificate again after a renewal and confirm its public key algorithm.',
+  },
   hsts_missing_or_disabled: {
     priority: 'medium', kind: 'fix', title: 'Enable HSTS on HTTPS responses',
     finding: 'The sampled HTTPS response did not advertise a valid positive HSTS max-age.',
@@ -115,4 +133,9 @@ export function buildRecommendations(sources) {
     }
   }
   return [...recommendations.values()].sort((a, b) => priorityOrder[a.priority] - priorityOrder[b.priority]);
+}
+
+export function addRecommendation(recommendations, { target, checkId, reason, source }) {
+  if (!Object.hasOwn(rules, reason)) return recommendations;
+  return [...recommendations, { checkId, target, ...rules[reason], source }].sort((a, b) => priorityOrder[a.priority] - priorityOrder[b.priority]);
 }
