@@ -112,3 +112,108 @@ async function readState(ctx, reader, agentRole) {
   const agentWallets = roleExists ? await reader.getAuthorizedWallets(agentRole) : [];
   return { hasSchema, whitelist, roleExists, grants, agentInfo, agentWallets };
 }
+
+export async function planTreasury(ctx, { agent, roleName = DEFAULT_AGENT_ROLE, maxAgentWallets = 1n, ownerCanRequest = false, readAs } = {}) {
+  const chain = chainOf(ctx);
+  const sender = readAs ?? await ctx.publicClient.readContract({ address: ctx.account, abi: basicAccountAbi, functionName: 'owner' });
+  const reader = new GuardController(ctx.publicClient, undefined, ctx.account, chain, sender);
+  const agentRole = roleHashOf(roleName);
+  const state = await readState(ctx, reader, agentRole);
+  const guard = [], role = [];
+  if (!state.hasSchema) {
+    guard.push({ label: `REGISTER_FUNCTION ${TRANSFER_SIGNATURE}`, actionType: GuardConfigActionType.REGISTER_FUNCTION,
+      data: encodeRegisterFunction(ctx.publicClient, ctx.account, TRANSFER_SIGNATURE, 'ERC20_TRANSFER', ALL_ACTIONS) });
+  }
+  if (!state.whitelist.some(target => same(target, ctx.token))) {
+    guard.push({ label: `ADD_TARGET_TO_WHITELIST ${ctx.token}`, actionType: GuardConfigActionType.ADD_TARGET_TO_WHITELIST,
+      data: encodeAddTargetToWhitelist(ctx.publicClient, ctx.account, TRANSFER_SELECTOR, ctx.token) });
+  }
+  if (!state.roleExists) {
+    role.push({ label: `CREATE_ROLE ${roleName}`, actionType: RoleConfigActionType.CREATE_ROLE,
+      data: encodeCreateRole(ctx.publicClient, ctx.account, roleName, BigInt(maxAgentWallets)) });
+  }
+  if (agent && !state.agentWallets.some(wallet => same(wallet, agent))) {
+    const full = state.agentInfo && BigInt(state.agentWallets.length) >= BigInt(state.agentInfo.maxWallets);
+    if (full) for (const wallet of state.agentWallets) {
+      role.push({ label: `REVOKE_WALLET ${wallet}`, actionType: RoleConfigActionType.REVOKE_WALLET,
+        data: encodeRevokeWallet(ctx.publicClient, ctx.account, agentRole, wallet) });
+    }
+    role.push({ label: `ADD_WALLET ${agent}`, actionType: RoleConfigActionType.ADD_WALLET,
+      data: encodeAddWallet(ctx.publicClient, ctx.account, agentRole, agent) });
+  }
+  for (const grant of desiredGrants(agentRole, { ownerCanRequest })) {
+    const wanted = bitmapOf(grant.actions);
+    const current = (state.grants.get(grant.role) ?? []).find(row => same(row.functionSelector, grant.selector));
+    const held = current ? Number(current.grantedActionsBitmap) : 0;
+    if ((held & wanted) === wanted) continue;
+    if (current) {
+      role.push({ label: `REMOVE_FUNCTION_FROM_ROLE ${grant.selector}`, actionType: RoleConfigActionType.REMOVE_FUNCTION_FROM_ROLE,
+        data: encodeRemoveFunctionFromRole(ctx.publicClient, ctx.account, grant.role, grant.selector) });
+    }
+    const handlerForSelectors = state.hasSchema || !same(grant.selector, TRANSFER_SELECTOR)
+      ? await resolveHandlerForSelectors(reader, grant.selector) : [TRANSFER_SELECTOR];
+    role.push({ label: `ADD_FUNCTION_TO_ROLE ${grant.selector} [${actionsOf(held | wanted).map(txActionName).join(',')}]`,
+      actionType: RoleConfigActionType.ADD_FUNCTION_TO_ROLE,
+      data: encodeAddFunctionToRole(ctx.publicClient, ctx.account, grant.role, { functionSelector: grant.selector, grantedActionsBitmap: held | wanted, handlerForSelectors }) });
+  }
+  return { agentRole, roleName, guard, role };
+}
+
+export async function configureTreasury(ctx, { ownerWallet, broadcasterWallet, agent, roleName = DEFAULT_AGENT_ROLE, maxAgentWallets = 1n,
+  ownerCanRequest = false, batchSize = 3, gasPerBatch, dryRun = false } = {}) {
+  const open = new GuardController(ctx.publicClient, undefined, ctx.account, chainOf(ctx));
+  const [owner, broadcasters] = await Promise.all([open.owner(), open.getBroadcasters()]);
+  if (!same(owner, ownerWallet.account.address)) throw new Error(`treasury: ${ownerWallet.account.address} is not the account owner (${owner})`);
+  if (!broadcasters.some(wallet => same(wallet, broadcasterWallet.account.address))) throw new Error(`treasury: ${broadcasterWallet.account.address} is not a broadcaster of the account`);
+  const options = { agent, roleName, maxAgentWallets, ownerCanRequest, readAs: owner };
+  const plan = await planTreasury(ctx, options);
+  const batches = [];
+  for (const [kind, actions] of [['guard', plan.guard], ['role', plan.role]]) {
+    for (let i = 0; i < actions.length; i += batchSize) batches.push({ kind, actions: actions.slice(i, i + batchSize) });
+  }
+  const result = { agentRole: plan.agentRole, roleName, planned: batches.map(batch => ({ kind: batch.kind, actions: batch.actions.map(action => action.label) })), txs: [] };
+  if (dryRun) return result;
+  try { for (const batch of batches) {
+    const guard = batch.kind === 'guard';
+    const actions = batch.actions.map(({ actionType, data }) => ({ actionType, data }));
+    const metaTx = await signOwnerMetaTx(ctx, { ownerWallet, action: A.SIGN_META_REQUEST_AND_APPROVE,
+      handlerSelector: guard ? GUARD.GUARD_CONFIG_BATCH_META_SELECTOR : RBAC.ROLE_CONFIG_BATCH_META_SELECTOR,
+      tx: { target: ctx.account, gasLimit: 0n,
+        operationType: guard ? GUARD_CONTROLLER_OPERATION_TYPES.CONTROLLER_CONFIG_BATCH : RUNTIME_RBAC_OPERATION_TYPES.ROLE_CONFIG_BATCH,
+        executionSelector: guard ? GUARD.GUARD_CONFIG_BATCH_EXECUTE_SELECTOR : RBAC.ROLE_CONFIG_BATCH_EXECUTE_SELECTOR,
+        executionParams: guard ? guardConfigBatchExecutionParams(ctx.publicClient, ctx.account, actions) : roleConfigBatchExecutionParams(ctx.publicClient, ctx.account, actions) } });
+    const summary = await relayMetaTx(ctx, { broadcasterWallet, metaTx,
+      method: guard ? 'guardConfigBatchRequestAndApprove' : 'roleConfigBatchRequestAndApprove',
+      gas: gasPerBatch, gasFloor: GAS.batchBase + GAS.batchPerAction * BigInt(actions.length) });
+    result.txs.push({ kind: batch.kind, actions: batch.actions.map(action => action.label), ...summary });
+    requireInner(summary, 'COMPLETED', `${batch.kind} config batch`);
+  } } catch (error) { throw Object.assign(error, { partial: result }); }
+  const remaining = await planTreasury(ctx, options);
+  if (remaining.guard.length || remaining.role.length) throw new Error(`treasury policy incomplete after setup: ${[...remaining.guard, ...remaining.role].map(action => action.label).join('; ')}`);
+  return result;
+}
+
+function transferEvidence(ctx, receipt, to, amount) {
+  const logs = parseEventLogs({ abi: erc20Abi, logs: receipt.logs, eventName: 'Transfer' });
+  return logs.some(log => same(log.address, ctx.token) && same(log.args.from, ctx.account) && same(log.args.to, to) && log.args.value === amount);
+}
+
+async function settlePayout(ctx, summary, { to, amount, before, label }) {
+  requireInner(summary, 'COMPLETED', label);
+  if (!transferEvidence(ctx, summary.receipt, to, amount)) throw new Error(`${label}: no matching ERC-20 Transfer log in ${summary.hash}`);
+  const returned = summary.inner.find(row => row.status === 'COMPLETED')?.result;
+  if (returned && returned !== '0x' && BigInt(returned) === 0n) throw new Error(`${label}: token returned false`);
+  const after = { account: await balanceOf(ctx, ctx.account), recipient: await balanceOf(ctx, to) };
+  return { ...summary, to, amount: amount.toString(),
+    balances: { accountBefore: before.account.toString(), accountAfter: after.account.toString(), recipientBefore: before.recipient.toString(), recipientAfter: after.recipient.toString() } };
+}
+
+export async function payoutWithOwnerMetaTx(ctx, { ownerWallet, broadcasterWallet, to, amount, innerGasLimit = DEFAULT_INNER_GAS_LIMIT, gas, ttlSeconds }) {
+  const before = { account: await balanceOf(ctx, ctx.account), recipient: await balanceOf(ctx, to) };
+  if (before.account < amount) throw new Error(`owner meta-tx payout: account holds ${before.account} of ${ctx.token}, needs ${amount}`);
+  const metaTx = await signOwnerMetaTx(ctx, { ownerWallet, ttlSeconds, action: A.SIGN_META_REQUEST_AND_APPROVE,
+    handlerSelector: GUARD.REQUEST_AND_APPROVE_EXECUTION_SELECTOR,
+    tx: { target: ctx.token, gasLimit: innerGasLimit, operationType: ERC20_TRANSFER_OPERATION, executionSelector: TRANSFER_SELECTOR, executionParams: transferParams(to, amount) } });
+  const summary = await relayMetaTx(ctx, { broadcasterWallet, metaTx, method: 'requestAndApproveExecution', gas, gasFloor: GAS.payout + innerGasLimit });
+  return settlePayout(ctx, summary, { to, amount, before, label: 'owner meta-tx payout' });
+}
