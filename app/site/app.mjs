@@ -467,9 +467,9 @@ async function loadAgentProfile() {
         agentKey ? `agent key ${agentKey.wallets[0]} may only request; each request waits ${Math.round(Number(policy.reviewWindowSec) / 3600)} h for the owner` : 'no agent key may request payouts',
         `${policy.pendingPayouts} request(s) waiting`].join(' · '));
     }
-    if (treasury.testUsdcBalance !== null) row('Collected', `${(Number(treasury.testUsdcBalance) / 1e6).toFixed(2)} test USDC`);
+    if (treasury.testUsdcBalance !== null) row('Collected', `${Number(treasury.testUsdcBalance) / 1e6} test USDC`);
   } else if (treasury) row('Treasury', `${treasury.type} account, no ParticleCS governance observed`);
-  row('Price', checkout ? `${(Number(checkout.amount) / 1e6).toFixed(2)} test USDC per analysis · x402` : null);
+  row('Price', checkout ? `${Number(checkout.amount) / 1e6} test USDC per analysis · x402` : null);
   $('agent-profile-status').textContent = `ENS block ${agent.ens.block} · observed ${new Date(agent.observedAt).toLocaleString()}`;
   $('agent-profile').hidden = false;
   if (location.pathname === '/agent') $('agent-profile').scrollIntoView();
