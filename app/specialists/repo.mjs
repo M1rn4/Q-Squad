@@ -93,3 +93,89 @@ async function terminate(session) {
   }
   return false;
 }
+
+function createRepositoryEvaluator({ apiKey, loadRevision, onObservation = () => {} }) {
+  if (!apiKey) throw new Error('luxor_api_key_required');
+  return async () => {
+    const client = new LuxorSandbox({ authToken: apiKey, baseUrl: 'https://api.luxor.ai', timeoutMs: 8000, dataPlaneReadyTimeoutMs: 8000 });
+    let session;
+    let phase = 'source';
+    const evidence = { provider: 'Luxor', hardwareAttestation: 'unavailable' };
+    try {
+      const revision = await loadRevision();
+      const { source, ...provenance } = revision;
+      Object.assign(evidence, provenance);
+      phase = 'provision';
+      session = await client.create({
+        name: 'q-squad-approved-repository', cpuCores: 2, memoryMb: 4096, diskSizeGb: 5,
+        allowInbound: false, allowOutbound: false, disableTailnet: true, disableStorageDefaults: true,
+        maxDurationMs: 120_000, waitReady: false,
+      });
+      evidence.sessionId = session.id;
+      onObservation({ phase: 'created', sessionId: session.id });
+      phase = 'startup';
+      await session.waitReady(MAX_READY_MS);
+      await session.refresh();
+      phase = 'isolation';
+      evidence.inboundEnabled = session.inboundEnabled;
+      evidence.outboundEnabled = session.outboundEnabled;
+      if (session.inboundEnabled !== false || session.outboundEnabled !== false ||
+          session.hasRuntimeSecrets || session.volumeMounts.length || session.tailnetStatus?.ips.length) {
+        throw new Error('sandbox_isolation_unconfirmed');
+      }
+      const network = await run(session, 'python3', '-I', '-c', probe);
+      const observed = stdoutText(network).trim();
+      if (!successful(network) || observed !== 'blocked') throw new Error('sandbox_egress_probe_failed');
+      evidence.egressProbe = { destination: '1.1.1.1:443', result: 'blocked' };
+
+      phase = 'staging';
+      await session.writeFile(SOURCE, source);
+      if (hash(await session.readFile(SOURCE)) !== revision.sourceSha256) throw new Error('sandbox_source_digest_mismatch');
+      phase = 'compilation';
+      const version = await run(session, 'python3', '--version');
+      const runtime = stdoutText(version).trim();
+      if (!successful(version) || !/^Python 3\.\d+\.\d+$/.test(runtime)) throw new Error('sandbox_toolchain_unavailable');
+      evidence.runtime = runtime;
+      const compiled = await run(session, 'python3', '-I', '-c',
+        'import py_compile, sys; py_compile.compile(sys.argv[1], cfile=sys.argv[2], dfile=sys.argv[3], doraise=True, invalidation_mode=py_compile.PycInvalidationMode.CHECKED_HASH)',
+        SOURCE, ARTIFACT, revision.path);
+      evidence.compileStatus = compiled.status;
+      evidence.exitCode = compiled.exitCode;
+      if (successful(compiled)) {
+        evidence.artifactSha256 = hash(await session.readFile(ARTIFACT));
+        phase = 'inventory';
+        const result = await run(session, 'python3', '-I', '-c', inventory, SOURCE);
+        if (!successful(result)) throw new Error('sandbox_inventory_failed');
+        const lines = stdoutText(result).trim();
+        evidence.ed25519ImportLines = lines ? lines.split('\n').map(Number) : [];
+        if (evidence.ed25519ImportLines.some(line => !Number.isSafeInteger(line) || line < 1)) throw new Error('sandbox_inventory_invalid');
+      }
+    } catch (error) {
+      onObservation({ phase, errorType: error.constructor.name });
+      throw new HttpError(503, 'repository_sandbox_unavailable');
+    } finally {
+      try {
+        if (session) {
+          const terminated = await terminate(session);
+          onObservation({ phase: 'cleanup', sessionId: session.id, terminated });
+          if (!terminated) throw new HttpError(503, 'repository_cleanup_unconfirmed');
+          evidence.terminalState = 'TERMINATED';
+        }
+      } finally { client.close(); }
+    }
+    return evidence;
+  };
+}
+
+export function createRepositoryDemo(options) {
+  const evaluate = createRepositoryEvaluator({ ...options, loadRevision: demoCommit });
+  let current;
+  return () => current ??= evaluate().catch(error => {
+    current = undefined;
+    throw error;
+  });
+}
+
+export function createGithubRepositoryEvaluator(options) {
+  return createRepositoryEvaluator({ ...options, loadRevision: githubRevision });
+}
