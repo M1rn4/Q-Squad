@@ -42,7 +42,7 @@ function showRecommendations(items) {
     card.dataset.priority = item.priority;
     const label = document.createElement('p');
     label.className = 'recommendation-label';
-    label.textContent = `${actionLabels[item.kind]} · ${item.priority} priority`;
+    label.textContent = `${actionLabels[item.kind]} · ${item.priority} priority${item.source ? ' · from the extra check' : ''}`;
     const title = document.createElement('h4'); title.textContent = item.title;
     const target = document.createElement('p'); target.className = 'recommendation-target'; target.textContent = item.target.value;
     const details = document.createElement('dl');
@@ -102,6 +102,25 @@ function showReport(value) {
       const term = document.createElement('dt'); term.textContent = label;
       const detail = document.createElement('dd'); detail.textContent = text;
       $('backup-details').append(term, detail);
+    }
+  }
+  const evaluation = value.report.evaluation;
+  $('evaluation-panel').hidden = !evaluation;
+  $('evaluation-details').replaceChildren();
+  if (evaluation) {
+    const { decision, result } = evaluation;
+    const key = result?.keyType === 'rsa' ? `RSA ${result.keySize}` : result?.keyType === 'ec' ? `ECDSA ${result.curve}` : result?.keyType;
+    for (const [label, text] of [
+      ['Model', evaluation.model], ['Decision', decision.check ? `Run ${decision.check}` : 'No extra check'], ['Reason', decision.reason],
+      ...(key ? [['Certificate key', `${key} · ${result.reason === 'certificate_key_classical' ? 'classical' : 'post-quantum'}`],
+        ['Certificate signature', result.signatureAlgorithm], ['Issuer', result.issuer], ['Valid until', result.validTo.slice(0, 10)]] : []),
+      ...(result?.copies ?? []).map(copy => [copy.file, `${copy.wrapping} · ${copy.stanzaTypes.join(', ')} · SHA-256 ${copy.sha256}`]),
+      ...(result?.reason === 'extra_check_not_observed' ? [['Result', 'The extra check could not be completed.']] : []),
+    ]) {
+      if (!text) continue;
+      const term = document.createElement('dt'); term.textContent = label;
+      const detail = document.createElement('dd'); detail.textContent = text;
+      $('evaluation-details').append(term, detail);
     }
   }
   const specialist = value.report.specialist;
@@ -245,7 +264,7 @@ function showSignedOut() {
   $('agent-status').textContent = ''; $('security-status').textContent = '';
   $('token-result').hidden = true; $('results').hidden = true;
   showRecommendations();
-  for (const id of ['report-history', 'agent-list', 'report', 'checks', 'metrics', 'identity-details', 'treasury-details', 'repository-details', 'specialist-details', 'backup-details']) $(id).replaceChildren();
+  for (const id of ['report-history', 'agent-list', 'report', 'checks', 'metrics', 'identity-details', 'treasury-details', 'repository-details', 'specialist-details', 'backup-details', 'evaluation-details']) $(id).replaceChildren();
 }
 async function loadHistory({ append = false } = {}) {
   const account = currentUser?.id;

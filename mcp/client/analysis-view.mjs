@@ -25,9 +25,21 @@ const marks = { ok: '✓', risk: '✗', warn: '!', note: '·', unknown: '?' };
 const escape = value => String(value).replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
 const short = value => `${value.slice(0, 10)}…${value.slice(-8)}`;
 
+function extraCheckLines(result) {
+  if (!result) return [];
+  if (result.reason === 'extra_check_not_observed') return ['The extra check could not be completed.'];
+  const key = result.keyType === 'rsa' ? `RSA ${result.keySize}` : result.keyType === 'ec' ? `ECDSA ${result.curve}` : result.keyType;
+  return [
+    ...(key ? [`Certificate key: ${key} (${result.reason === 'certificate_key_classical' ? 'classical' : 'post-quantum'})`,
+      `Certificate signed with ${result.signatureAlgorithm} by ${result.issuer}, valid until ${result.validTo.slice(0, 10)}`] : []),
+    ...(result.copies ?? []).map(copy => `${copy.file}: ${copy.wrapping} key wrapping (${copy.stanzaTypes.join(', ')}), SHA-256 ${short(copy.sha256)}`),
+  ];
+}
+
 export function summarizeOrder({ specialist, settlement, verification, envelope }) {
   const report = envelope.report;
-  const findings = report.recommendations.map(({ priority, kind, title, finding, action, verification: verify }) => ({ priority, kind, title, finding, fix: action, verify }));
+  const findings = report.recommendations.map(({ priority, kind, title, finding, action, verification: verify, source }) =>
+    ({ priority, kind, title, finding, fix: action, verify, ...(source ? { fromExtraCheck: source } : {}) }));
   const count = priority => findings.filter(item => item.priority === priority).length;
   const checks = report.checks.filter(check => check.reason !== 'not_implemented').map(check => {
     const [state, text] = outcomes[check.reason] ?? ['unknown', check.reason.replaceAll('_', ' ')];
@@ -38,10 +50,12 @@ export function summarizeOrder({ specialist, settlement, verification, envelope 
     build: `${report.repository.compileStatus} (exit ${report.repository.exitCode})`, vmSession: report.repository.sessionId,
     network: `inbound ${report.repository.inboundEnabled ? 'on' : 'off'}, outbound ${report.repository.outboundEnabled ? 'on' : 'off'}`,
   };
+  const evaluation = report.evaluation && { model: report.evaluation.model, extraCheck: report.evaluation.decision.check,
+    reason: report.evaluation.decision.reason, result: extraCheckLines(report.evaluation.result) };
   return {
     reportId: report.id, createdAt: report.createdAt, target: report.resource.value, targetKind: kinds[report.resource.type] ?? report.resource.type,
     findings, counts: { high: count('high'), medium: count('medium'), low: count('low') }, checks, ...(repository ? { repository } : {}),
-    limitations: report.limitations ?? [],
+    ...(evaluation ? { evaluation } : {}), limitations: report.limitations ?? [],
     seller: { name: specialist.ens.name ?? report.specialist?.name, agentId: specialist.agentId, ...(specialist.hiredThrough ? { hiredThrough: specialist.hiredThrough } : {}) },
     payment: { amountTestUsdc: formatUnits(BigInt(settlement.amount), 6), network: 'Base Sepolia', payTo: settlement.payTo,
       payeeSource: 'ENS payment records of the seller', transaction: settlement.transaction, block: String(settlement.block) },
@@ -58,9 +72,14 @@ export function renderText(summary, files) {
     '',
     findings.length ? `WHAT TO FIX: ${findings.length} finding${findings.length === 1 ? '' : 's'} (${tally})` : 'WHAT TO FIX: nothing in the checks that ran',
   ];
-  findings.forEach((item, index) => lines.push('', `${index + 1}. [${item.priority.toUpperCase()}] ${item.title}`,
+  findings.forEach((item, index) => lines.push('', `${index + 1}. [${item.priority.toUpperCase()}] ${item.title}${item.fromExtraCheck ? ' (from the extra check)' : ''}`,
     `   Found:  ${item.finding}`, `   Fix:    ${item.fix}`, `   Verify: ${item.verify}`));
   lines.push('', 'WHAT WAS CHECKED', ...summary.checks.map(check => `  ${marks[check.state]} ${check.text}`));
+  if (summary.evaluation) {
+    const { evaluation } = summary;
+    lines.push('', 'SELLER\'S DECISION', `  The seller's model (${evaluation.model}) ${evaluation.extraCheck ? `ran one extra check: ${evaluation.extraCheck}` : 'ran no extra check'}`,
+      `  Reason: ${evaluation.reason}`, ...evaluation.result.map(line => `  ${line}`));
+  }
   if (summary.repository) {
     const { repository } = summary;
     lines.push('', 'EVIDENCE', `  Commit ${repository.commit}`, `  File ${repository.file}`,
@@ -79,12 +98,17 @@ export function renderHtml(summary) {
   const { counts, findings, payment, signatures } = summary;
   const chip = (level, label) => `<span class="chip ${level}">${escape(label)}</span>`;
   const finding = (item, index) => `<article class="finding ${item.priority}">
-    <header>${chip(item.priority, item.priority)}<h3>${index + 1}. ${escape(item.title)}</h3></header>
+    <header>${chip(item.priority, item.priority)}${item.fromExtraCheck ? chip('low', 'extra check') : ''}<h3>${index + 1}. ${escape(item.title)}</h3></header>
     <dl><dt>What we found</dt><dd>${escape(item.finding)}</dd><dt>How to fix it</dt><dd>${escape(item.fix)}</dd><dt>How to verify</dt><dd>${escape(item.verify)}</dd></dl>
   </article>`;
   const repository = summary.repository ? `<section><h2>Evidence</h2><dl class="facts">
     <dt>Commit</dt><dd class="mono">${escape(summary.repository.commit)}</dd><dt>Sampled file</dt><dd class="mono">${escape(summary.repository.file)}</dd>
     <dt>Isolated VM build</dt><dd>${escape(summary.repository.build)} · network ${escape(summary.repository.network)}</dd></dl></section>` : '';
+  const evaluation = summary.evaluation ? `<section><h2>Seller's decision</h2><dl class="facts">
+    <dt>Model</dt><dd class="mono">${escape(summary.evaluation.model)}</dd>
+    <dt>Decision</dt><dd>${summary.evaluation.extraCheck ? `Ran one extra check: <span class="mono">${escape(summary.evaluation.extraCheck)}</span>` : 'No extra check'}</dd>
+    <dt>Reason</dt><dd>${escape(summary.evaluation.reason)}</dd>
+    ${summary.evaluation.result.length ? `<dt>Result</dt><dd>${summary.evaluation.result.map(escape).join('<br>')}</dd>` : ''}</dl></section>` : '';
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Post-quantum analysis and mitigation plan · ${escape(summary.target)}</title>
@@ -123,6 +147,7 @@ export function renderHtml(summary) {
   <section><h2>What to fix</h2>${findings.length ? findings.map(finding).join('\n') : '<p>Nothing to fix in the checks that ran.</p>'}</section>
   <section><h2>What was checked</h2><ul class="checks">${summary.checks.map(check =>
     `<li class="${check.state}"><span class="mark">${marks[check.state]}</span><span>${escape(check.text)}</span></li>`).join('')}</ul></section>
+  ${evaluation}
   ${repository}
   <section><h2>Proof of purchase</h2><dl class="facts">
     <dt>Seller</dt><dd>${escape(summary.seller.name)} · ERC-8004 agent #${escape(summary.seller.agentId)} · ${summary.seller.hiredThrough ? `specialist listed by ${escape(summary.seller.hiredThrough)} in ENS` : 'found through ENS'}</dd>

@@ -12,6 +12,11 @@ export default function Evidence() {
         <dl id="backup-details" className="identity-details"></dl>
         <p className="muted">This analysis inspects the header. Restoring the backup and authenticating its contents require a local recovery key.</p>
       </article>
+      <article id="evaluation-panel" className="panel" hidden>
+        <h3>Seller’s decision</h3>
+        <p>Before signing, the specialist’s model chose whether to run one extra check. Its choice, its reason and the result are part of the signed analysis.</p>
+        <dl id="evaluation-details" className="identity-details"></dl>
+      </article>
       <article id="specialist-panel" className="panel" hidden>
         <h3>Specialist identity and treasury</h3>
         <p>The specialist’s ENS identity was read on Ethereum Sepolia. The account it is paid at comes from its ENS payment records and is a ParticleCS governed account.</p>

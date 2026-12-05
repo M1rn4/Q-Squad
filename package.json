@@ -15,6 +15,7 @@
     "start": "npm run start --workspace app"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "1.17.0",
     "@bloxchain/contracts": "2.0.0",
     "@bloxchain/sdk": "2.0.2",
     "@luxorai/sandbox": "1.9.1",
@@ -23,6 +24,7 @@
     "@x402/core": "2.33.0",
     "@x402/evm": "2.33.0",
     "pg": "8.23.1",
+    "uqr": "0.1.3",
     "viem": "2.58.10",
     "zod": "4.6.7"
   },
