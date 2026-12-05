@@ -15,6 +15,7 @@
     "start": "npm run start --workspace app"
   },
   "dependencies": {
+    "@bloxchain/contracts": "2.0.0",
     "@bloxchain/sdk": "2.0.2",
     "@luxorai/sandbox": "1.9.1",
     "@modelcontextprotocol/sdk": "1.32.2",
