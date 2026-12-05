@@ -5,7 +5,6 @@ import { namehash } from 'viem/ens';
 import { resolverAbi } from './abi.mjs';
 import { registryRecordKey } from './identity.mjs';
 
-// Produces reviewable unsigned calldata; no keys and no transaction broadcasting.
 export async function prepareAgentRecords({ client, name: input, mcpUrl, keyFingerprints, registration, setterFormat = 'namehash', account }) {
   const name = normalizeName(input);
   const url = new URL(mcpUrl);

@@ -8,5 +8,4 @@ export function createEnsClient({ rpcUrl = process.env.SEPOLIA_RPC_URL, chain = 
   return createPublicClient({ chain, transport: http(rpcUrl, { timeout: 8_000, retryCount: 0 }), ccipRead: false });
 }
 
-// Read-only clients follow viem's canonical upgradeable proxy, never a pinned implementation.
 export const ENS_CHAIN = sepolia;

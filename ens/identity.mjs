@@ -6,7 +6,6 @@ import { identityAbi } from './abi.mjs';
 export function registryRecordKey({ chainId, registry, agentId }) {
   const id = BigInt(chainId);
   if (id <= 0n || !isAddress(registry) || !/^(0|[1-9][0-9]*)$/.test(String(agentId))) throw new Error('invalid_registry_reference');
-  // ERC-7930: version 1, chain type eip155, variable chain reference, 20-byte EVM address.
   const rawHex = id.toString(16);
   const chainHex = rawHex.padStart(Math.ceil(rawHex.length / 2) * 2, '0');
   const reference = `0x00010000${(chainHex.length / 2).toString(16).padStart(2, '0')}${chainHex}14${registry.slice(2).toLowerCase()}`;
@@ -29,7 +28,6 @@ export async function verifyIdentity({ client, name, registration, readText, blo
     if (reverted?.data?.errorName === 'ERC721NonexistentToken') return { status: 'fail', reason: 'agent_not_registered', recordKey: key };
     throw error;
   }
-  // Fully on-chain registration metadata keeps this first version free of target HTTP requests.
   if (typeof uri !== 'string' || uri.length > 48_000 || !uri.startsWith('data:application/json')) {
     return { status: 'not_observed', reason: 'external_registration_uri_not_supported', recordKey: key };
   }

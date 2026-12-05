@@ -18,7 +18,6 @@ function endpoint(raw, protocol) {
   if (!raw) return null;
   try {
     const url = new URL(raw);
-    // Discovery only: never fetch arbitrary agent endpoint URLs here.
     if (url.protocol !== 'https:' || url.username || url.password || raw.length > 2048) return { protocol, status: 'unsupported' };
     return { protocol, status: 'declared', url: url.href };
   } catch { return { protocol, status: 'invalid' }; }
@@ -53,14 +52,13 @@ export async function resolveAgent(nameInput, { client, registration } = {}) {
     verifyIdentity({ client, name, registration, readText, blockNumber }),
     resolveAccounts({ client, name, readData, blockNumber, now: Number(block.timestamp) }).then(accounts => ({ accounts, status: 'observed' }), () => ({ accounts: [], status: 'not_observed' })),
     resolvePayment({ client, name, readData, blockNumber }).catch(() => ({ status: 'not_observed', accepts: [] })),
-    // Specialists the name runs as subnames. A failed read is not an empty list.
     readText(FLEET_KEY).then(parseFleet, () => ({ status: 'not_observed', recordKey: FLEET_KEY, specialists: [] })),
   ]);
   let keyFingerprints = [];
   try {
     const parsed = JSON.parse(keys);
     if (Array.isArray(parsed) && parsed.length <= 8 && parsed.every(key => typeof key === 'string' && /^[0-9a-f]{64}$/.test(key))) keyFingerprints = parsed;
-  } catch { /* Missing or malformed key records do not become a trust anchor. */ }
+  } catch {  }
   return {
     name, chainId, blockNumber: blockNumber.toString(), resolver,
     paymentAddress: address, identity, keyFingerprints,
