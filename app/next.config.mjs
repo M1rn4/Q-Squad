@@ -18,6 +18,8 @@ const nextConfig = {
       { source: '/auth/:path*', destination: service('auth/:path*') },
       { source: '/api/:path*', destination: service('api/:path*') },
       { source: '/r/:file([0-9a-f-]+\\.json)', destination: service('r/:file') },
+      { source: '/:page(login|reports|connect|agent)', destination: '/' },
+      { source: '/r/:id([0-9a-f-]{36})', destination: '/' },
     ];
   },
   async headers() {
