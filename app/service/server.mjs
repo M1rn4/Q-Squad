@@ -25,7 +25,7 @@ async function jsonBody(req) {
 
 export function createApp({ signer = createLocalSigner(), ens, scanner, walletAnalyzer, chainAnalyzers, repositoryAnalyzer, agentProfile,
   repositoryTarget = REPOSITORY_DEMO_TARGET, reportDirectory, accountStore, reportStore,
-  publicOrigin, publicOrigins = [], payments, hostedCheckout, fullAllowlist = [], specialistAnalyzer } = {}) {
+  publicOrigin, publicOrigins = [], payments, hostedCheckout, fullAllowlist = [], specialistAnalyzer, evaluator } = {}) {
   const accounts = accountStore ?? createAccounts({ directory: reportDirectory });
   const reports = reportStore ?? createReportStore({ database: accounts.database });
   const hostedOrigins = [...new Set([publicOrigin, ...publicOrigins].filter(Boolean))].map(value => new URL(value));
@@ -91,7 +91,7 @@ export function createApp({ signer = createLocalSigner(), ens, scanner, walletAn
           const report = await prepareReport(principal, resource, source);
           if (specialist) report.specialist = specialist;
           if (report.checks.every(check => ['not_observed', 'not_applicable'].includes(check.status))) throw new HttpError(422, 'scan_has_no_observations');
-          return report;
+          return evaluator ? evaluator(report, { scanner }) : report;
         } });
         onPayment?.(result.receipt);
         return result.envelope;
@@ -145,6 +145,7 @@ export function createApp({ signer = createLocalSigner(), ens, scanner, walletAn
       if (req.method === 'GET' && path === '/health') {
         const offer = hostedCheckout ? await Promise.resolve(payments.refresh?.()).then(() => payments.offer, () => null) : null;
         return send(200, { status: 'ok', mode: hostedOrigins.length ? 'hosted-preview' : 'local', signingKeyFingerprint: signer.fingerprint, pqSigningKeyFingerprint: signer.pqFingerprint, authentication: 'access-key-256', payments: payments?.mode ?? (payments ? 'local-x402' : 'disabled'),
+          ...(evaluator ? { sellerModel: evaluator.model } : {}),
           ...(offer ? { checkout: { network: offer.network, asset: offer.asset, recipient: offer.payTo, recipientSource: payments.recipientSource ?? 'operator-configured', amount: offer.amount, targets: fullAllowlist } } : {}) });
       }
       if (agentProfile && req.method === 'GET' && ['/api/agent', '/api/agent/card', '/.well-known/agent-card.json'].includes(path)) {

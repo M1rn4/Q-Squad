@@ -9,6 +9,7 @@ import { createWalletAnalyzer } from '../specialists/wallet.mjs';
 import { createHostedPayments } from '../../payments/hosted.mjs';
 import { createHostedPaidScans } from './paid-scans-postgres.mjs';
 import { createGithubRepositoryEvaluator } from '../specialists/repo.mjs';
+import { createEvaluator } from '../specialists/evaluator.mjs';
 import { BACKUP_DEMO_TARGETS, GITHUB_DEMO_TARGET, WEB_FULL_TARGETS } from '../../shared/checks.mjs';
 import { HttpError } from './auth-secrets.mjs';
 import { selectPayee } from '../../ens/payments.mjs';
@@ -260,7 +261,9 @@ export async function createHostedApp({ environment = process.env, database } = 
     ...Object.keys(registrations), ...WEB_FULL_TARGETS, ...(payments ? BACKUP_DEMO_TARGETS : []), ...(repositoryAnalyzer ? [repositoryTarget] : [])])];
   const agentProfile = registrations[SELLER_NAME] ? createAgentProfile({ client, registration: registrations[SELLER_NAME], payments,
     treasuryAnalyzer, baseClient, signer, targets: payments ? fullAllowlist : [] }) : undefined;
-  return createApp({ signer, publicOrigins, accountStore, repositoryTarget, repositoryAnalyzer, agentProfile,
+  const evaluator = environment.ANTHROPIC_API_KEY && payments ?
+    createEvaluator({ apiKey: environment.ANTHROPIC_API_KEY, model: environment.SELLER_MODEL || undefined }) : undefined;
+  return createApp({ signer, publicOrigins, accountStore, repositoryTarget, repositoryAnalyzer, agentProfile, evaluator,
     reportStore: createPostgresReportStore({ database: store }), scanner: {}, payments, fullAllowlist, specialistAnalyzer,
     hostedCheckout: payments ? createHostedPaidScans({ database: store, payments }) : undefined,
     ens: { client, registrations, treasuries }, walletAnalyzer, chainAnalyzers: { [baseSepolia.id]: treasuryAnalyzer } });
