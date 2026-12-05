@@ -1,0 +1,8 @@
+{
+  "name": "q-squad.eth",
+  "registration": {
+    "chainId": 11155111,
+    "registry": "0x8004A818BFB912233c491871b3d84c89A494BD9e",
+    "agentId": "0"
+  }
+}

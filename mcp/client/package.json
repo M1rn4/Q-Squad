@@ -1,0 +1,14 @@
+{
+  "name": "q-squad",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "q-squad": "cli.mjs"
+  },
+  "exports": {
+    ".": "./sdk.mjs",
+    "./buyer": "./buyer.mjs",
+    "./local": "./local-config.mjs"
+  }
+}
