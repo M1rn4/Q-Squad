@@ -230,3 +230,31 @@ export async function nextFleetStep({ client, deployment = ENSV2_SEPOLIA, spec, 
   }
   return { done: { parent, registry: getAddress(registry), parentResolver: getAddress(parentResolver), specialists: fleet } };
 }
+
+export function applyFleetReceipt(progress, step, receipt, { parseEventLogs }) {
+  if (receipt.status !== 'success') throw new Error('fleet_step_reverted');
+  const next = structuredClone(progress), result = step.result;
+  if (!result) return next;
+  if (result.kind === 'agent') {
+    const ids = parseEventLogs({ abi: agentRegistryAbi, logs: receipt.logs, eventName: 'Registered' })
+      .filter(log => same(log.args.owner, result.wallet)).map(log => log.args.agentId.toString());
+    if (ids.length !== 1) throw new Error('fleet_registration_receipt_invalid');
+    ((next.specialists ??= {})[result.label] ??= {}).agentId = ids[0];
+    return next;
+  }
+  const deployed = parseEventLogs({ abi: factoryAbi, logs: receipt.logs, eventName: 'ProxyDeployed' }).map(log => log.args.proxyAddress);
+  if (deployed.length !== 1 || !same(deployed[0], result.address)) throw new Error('fleet_proxy_receipt_invalid');
+  if (result.kind === 'registry') next.registry = getAddress(deployed[0]);
+  else ((next.specialists ??= {})[result.label] ??= {}).resolver = getAddress(deployed[0]);
+  return next;
+}
+
+export async function pruneSpecialistStep({ client, deployment = ENSV2_SEPOLIA, parent, owner, label }) {
+  const parentLabel = normalizeName(parent).split('.')[0];
+  const registry = await client.readContract({ address: deployment.ethRegistry, abi: registryAbi, functionName: 'getSubregistry', args: [parentLabel] });
+  if (same(registry, zeroAddress)) throw new Error('fleet_not_provisioned');
+  if (same(await client.readContract({ address: registry, abi: registryAbi, functionName: 'findOwner', args: [label] }), zeroAddress)) return { done: true };
+  const tokenId = await client.readContract({ address: registry, abi: registryAbi, functionName: 'findTokenId', args: [label] });
+  return { id: `prune:${label}`, to: registry, value: 0n, signer: { kind: 'owner', address: getAddress(owner) },
+    data: encodeFunctionData({ abi: registryAbi, functionName: 'unregister', args: [tokenId] }) };
+}
