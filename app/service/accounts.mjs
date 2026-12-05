@@ -106,5 +106,78 @@ export function createAccounts({ directory, now = Date.now } = {}) {
         return result;
       } catch (error) { database.exec('ROLLBACK'); throw error; }
     },
+    rotateKeys(userId, accessKey) {
+      if (!validSecret(accessKey, 'pqk')) throw new HttpError(401, 'invalid_credentials');
+      database.exec('BEGIN IMMEDIATE');
+      try {
+        const row = database.prepare('SELECT user_id FROM account_keys WHERE access_hash = ? AND user_id = ?').get(hash(accessKey), userId);
+        if (!row) throw new HttpError(401, 'invalid_credentials');
+        const result = replaceKeys(userId);
+        database.exec('COMMIT');
+        return result;
+      } catch (error) { database.exec('ROLLBACK'); throw error; }
+    },
+    authenticate({ authorization, cookie }) {
+      if (authorization !== undefined) {
+        if (typeof authorization !== 'string' || !/^Bearer pqa_[A-Za-z0-9_-]{43}$/.test(authorization)) return null;
+        const row = database.prepare('SELECT * FROM agent_tokens WHERE secret_hash = ? AND revoked_at IS NULL AND expires_at > ?').get(hash(authorization.slice(7)), now());
+        if (!row) return null;
+        database.prepare('UPDATE agent_tokens SET last_used_at = ? WHERE id = ?').run(now(), row.id);
+        return { user: getUser(row.user_id), kind: 'agent', tokenId: row.id, scopes: JSON.parse(row.scopes_json) };
+      }
+      if (typeof cookie !== 'string') return null;
+      const value = cookie.split(';').map(part => part.trim()).find(part => part.startsWith('pq_session='))?.slice('pq_session='.length);
+      if (!value || !/^pqs_[A-Za-z0-9_-]{43}$/.test(value)) return null;
+      const row = database.prepare('SELECT user_id FROM sessions WHERE secret_hash = ? AND expires_at > ?').get(hash(value), now());
+      return row ? { user: getUser(row.user_id), kind: 'session', sessionHash: hash(value) } : null;
+    },
+    logout(principal) { if (principal?.sessionHash) database.prepare('DELETE FROM sessions WHERE secret_hash = ?').run(principal.sessionHash); },
+    createToken,
+    listTokens(userId) {
+      return database.prepare('SELECT id,name,created_at AS createdAt,expires_at AS expiresAt,last_used_at AS lastUsedAt,scopes_json AS scopesJson FROM agent_tokens WHERE user_id = ? AND revoked_at IS NULL AND expires_at > ? ORDER BY created_at DESC').all(userId, now()).map(({ scopesJson, ...row }) => ({ ...row, scopes: JSON.parse(scopesJson) }));
+    },
+    revokeToken(userId, id) {
+      return database.prepare('UPDATE agent_tokens SET revoked_at = ? WHERE id = ? AND user_id = ? AND revoked_at IS NULL').run(now(), id, userId).changes > 0;
+    },
+    startDevice(inputName = 'MCP client') {
+      const name = typeof inputName === 'string' ? inputName.trim() : '';
+      if (!name || name.length > 80 || /[\x00-\x1f\x7f]/.test(name)) throw new HttpError(400, 'invalid_agent_name');
+      const deviceCode = secret('pqd');
+      const userCode = randomBytes(5).toString('hex').toUpperCase();
+      const expiresAt = now() + 10 * 60_000;
+      database.prepare('INSERT INTO device_requests (device_hash,user_code_hash,name,expires_at) VALUES (?,?,?,?)').run(hash(deviceCode), hash(userCode), name, expiresAt);
+      return { deviceCode, userCode, expiresAt, interval: 3 };
+    },
+    deviceInfo(userCode) {
+      if (typeof userCode !== 'string' || !/^[A-F0-9]{10}$/.test(userCode)) throw new HttpError(400, 'invalid_connection_code');
+      const row = findDevice('user_code_hash', userCode);
+      if (!row) throw new HttpError(404, 'connection_code_expired');
+      return { name: row.name, expiresAt: row.expires_at, approved: Boolean(row.user_id) };
+    },
+    approveDevice(userId, userCode) {
+      this.deviceInfo(userCode);
+      const result = database.prepare('UPDATE device_requests SET user_id = ? WHERE user_code_hash = ? AND user_id IS NULL AND consumed_at IS NULL AND expires_at > ?').run(userId, hash(userCode), now());
+      if (!result.changes) throw new HttpError(409, 'connection_already_approved');
+      return { approved: true };
+    },
+    pollDevice(deviceCode) {
+      if (typeof deviceCode !== 'string' || !/^pqd_[A-Za-z0-9_-]{43}$/.test(deviceCode)) throw new HttpError(400, 'invalid_device_code');
+      const row = findDevice('device_hash', deviceCode);
+      if (!row) throw new HttpError(410, 'connection_code_expired');
+      if (!row.user_id) return { status: 'pending' };
+      database.exec('BEGIN IMMEDIATE');
+      try {
+        const locked = findDevice('device_hash', deviceCode);
+        if (!locked) throw new HttpError(410, 'connection_code_expired');
+        const token = createToken(locked.user_id, locked.name);
+        database.prepare('UPDATE device_requests SET consumed_at = ? WHERE device_hash = ?').run(now(), hash(deviceCode));
+        database.exec('COMMIT');
+        return { status: 'approved', ...token, user: getUser(locked.user_id) };
+      } catch (error) { database.exec('ROLLBACK'); throw error; }
+    },
   };
+}
+
+export function sessionCookie(value, secure = false) {
+  return `pq_session=${value}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${value ? 43200 : 0}${secure ? '; Secure' : ''}`;
 }
