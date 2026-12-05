@@ -20,7 +20,7 @@ The buyer agent only needs the name `q-squad.eth` and a wallet with test USDC.
 
 1. It finds the squad on ENS and checks who the specialists are.
 2. It picks the specialist for its target, for example a website or a code repository.
-3. It pays 0.25 test USDC for the job.
+3. It pays 0.001 test USDC for the job.
 4. It gets back a signed post-quantum analysis and a mitigation plan.
 
 No account. No API key.

@@ -11,12 +11,12 @@ export async function launchAgent({ resource, file, cliPath }) {
   const config = resolve(file);
   const profile = await readConfigIfPresent(config);
   if (!profile?.walletPath) throw new Error('Run q-squad setup to prepare the buyer first.');
-  if (BigInt(profile.maxAmount) < BigInt(TEST_PRICE)) throw new Error('The buyer profile requires a 0.25 test USDC order limit.');
+  if (BigInt(profile.maxAmount) < BigInt(TEST_PRICE)) throw new Error('The buyer profile requires a 0.001 test USDC order limit.');
 
   const workspace = await mkdtemp(join(tmpdir(), 'q-squad-agent-'));
   try {
     const prompt = `Use buy_analysis once for ${JSON.stringify(resource)}. ` +
-      'I authorize at most 0.25 test USDC on Base Sepolia. Report the specialist, who was paid and where that address came from, the amount, ' +
+      'I authorize at most 0.001 test USDC on Base Sepolia. Report the specialist, who was paid and where that address came from, the amount, ' +
       'the settlement transaction, signature verification, report ID and recommended action. Answer in short plain-text lines, one fact per line, no tables.';
     const env = { ...process.env };
     delete env.OPENAI_API_KEY;
