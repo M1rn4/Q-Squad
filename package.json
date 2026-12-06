@@ -2,6 +2,10 @@
   "name": "q-squad-workspace",
   "version": "0.1.0",
   "private": true,
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/M1rn4/Q-Squad.git"
+  },
   "engines": {
     "node": "24.x"
   },
