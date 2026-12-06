@@ -31,6 +31,8 @@ export function classifyResource(input) {
   if (url.hostname === 'github.com' && !url.search && !url.hash && /^\/[\w.-]+\/[\w.-]+\/?$/.test(url.pathname)) {
     return { type: 'repo', value: `${url.origin}${url.pathname.replace(/\/$/, '').toLowerCase()}` };
   }
+  if (/^[\d.]+$/.test(url.hostname)) throw new Error('invalid_hostname');
+  if (url.href !== `${url.origin}/`) throw new Error('web_origin_only');
   return { type: 'web', value: url.href };
 }
 
