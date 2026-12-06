@@ -83,7 +83,7 @@ To add the tool by hand to any other agent that speaks MCP:
 
 ## More
 
-How the squad works, the types of analysis and the live testnet links are in the [main README](https://github.com/M1rn4/Poa#readme).
+How the squad works, the types of analysis and the live testnet links are in the [main README](https://github.com/M1rn4/Q-Squad#readme).
 
 Website: https://q-squad.vercel.app
 
