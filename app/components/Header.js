@@ -1,7 +1,7 @@
 export default function Header() {
   return (
     <header>
-      <a href="/" className="brand">◈ Q-Squad</a>
+      <a href="/" className="brand"><img src="/logo.png" alt="" width="34" height="34" />Q-Squad</a>
       <nav id="account-nav" hidden>
         <a href="/reports">My analyses</a>
         <a href="/connect">Connect an agent</a>
