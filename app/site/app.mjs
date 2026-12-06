@@ -1,5 +1,7 @@
 import { slh_dsa_sha2_128s } from '@noble/post-quantum/slh-dsa.js';
 import { canonicalize } from '../../shared/canonical.mjs';
+import { purchaseMessages, startPurchase } from './purchase.mjs';
+import { connectWallet, proveWallet, sameWallet } from './wallet.mjs';
 
 const $ = id => document.getElementById(id);
 let envelope, currentUser;
@@ -8,8 +10,9 @@ let historyItems = [];
 let authGeneration = 0;
 let reviewedConnectionCode = null;
 let resourceEdited = false;
+let accountWallets = [], purchase;
 $('resource').addEventListener('input', () => { resourceEdited = true; });
-const readableError = code => ({ authentication_required: 'Please sign in to continue.', invalid_credentials: 'The access or recovery key is incorrect or has been replaced.', generated_credentials_required: 'Create an account to generate secure keys.', insufficient_scope: 'This connection does not have permission for this action.', too_many_attempts: 'Too many attempts. Please wait a minute.', report_not_found: 'This analysis is not available in your account.', connection_code_expired: 'This connection code has expired. Start a new connection from your client.', connection_already_approved: 'This connection has already been approved.', web_origin_only: 'Enter the domain only, such as www.wikipedia.org. Paths and parameters are not accepted.', invalid_hostname: 'Enter a public domain name, such as www.wikipedia.org.', full_target_not_allowed: 'Paid analyses are limited to the approved targets for now.' })[code] ?? code;
+const readableError = code => ({ authentication_required: 'Please sign in to continue.', invalid_credentials: 'The access or recovery key is incorrect or has been replaced.', generated_credentials_required: 'Create an account to generate secure keys.', insufficient_scope: 'This connection does not have permission for this action.', too_many_attempts: 'Too many attempts. Please wait a minute.', report_not_found: 'This analysis is not available in your account.', connection_code_expired: 'This connection code has expired. Start a new connection from your client.', connection_already_approved: 'This connection has already been approved.', web_origin_only: 'Enter the domain only, such as www.wikipedia.org. Paths and parameters are not accepted.', invalid_hostname: 'Enter a public domain name, such as www.wikipedia.org.', full_target_not_allowed: 'Paid analyses are limited to the approved targets for now.' })[code] ?? purchaseMessages[code] ?? code;
 const bytes = base64 => Uint8Array.from(atob(base64), c => c.charCodeAt(0));
 const encode = text => new TextEncoder().encode(text);
 const actionLabels = { fix: 'Fix', review: 'Review', verify: 'Verify' };
@@ -24,7 +27,7 @@ async function request(path, options) {
   const body = await response.json();
   if (!response.ok) {
     if (response.status === 401 && body.error === 'authentication_required' && currentUser?.id === requestedFor && currentUser) showSignedOut();
-    const error = new Error(readableError(body.error ?? `HTTP ${response.status}`)); error.status = response.status; throw error;
+    const error = new Error(readableError(body.error ?? `HTTP ${response.status}`)); error.status = response.status; error.code = body.error; error.body = body; throw error;
   }
   return body;
 }
@@ -261,8 +264,9 @@ function showSignedOut() {
   $('connection-review').hidden = true; $('connection-status').textContent = '';
   $('connection-code').value = ''; $('download').removeAttribute('href');
   $('status').textContent = 'Waiting for a resource.'; $('verification').textContent = '';
-  $('agent-status').textContent = ''; $('security-status').textContent = '';
+  $('agent-status').textContent = ''; $('security-status').textContent = ''; $('wallets-status').textContent = '';
   $('token-result').hidden = true; $('results').hidden = true;
+  showWallets([]);
   showRecommendations();
   for (const id of ['report-history', 'agent-list', 'report', 'checks', 'metrics', 'identity-details', 'treasury-details', 'repository-details', 'specialist-details', 'backup-details', 'evaluation-details']) $(id).replaceChildren();
 }
@@ -305,6 +309,33 @@ async function loadAgents() {
     row.append(text, revoke); $('agent-list').append(row);
   }
 }
+function showWallets(wallets) {
+  accountWallets = wallets;
+  $('wallet-list').replaceChildren(...wallets.map(address => Object.assign(document.createElement('li'), { textContent: address })));
+  $('wallets-empty').hidden = wallets.length > 0;
+  purchase?.sessionChanged();
+}
+async function loadWallets() {
+  const account = currentUser?.id, result = await request('/auth/me');
+  if (currentUser?.id === account) showWallets(result.wallets ?? []);
+}
+const post = (path, body) => request(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+async function walletSession() {
+  const address = await connectWallet(), account = currentUser?.id;
+  if (!account) {
+    const generation = ++authGeneration;
+    const result = await proveWallet(address, 'signin', post);
+    if (generation !== authGeneration) return address;
+    accountWallets = [result.wallet ?? address];
+    await enterWorkspace(result.user);
+  } else if (!accountWallets.some(wallet => sameWallet(wallet, address))) {
+    const result = await proveWallet(address, 'link', post);
+    if (currentUser?.id !== account) return address;
+    showWallets(result.wallets);
+    await loadHistory();
+  }
+  return address;
+}
 async function reviewConnection() {
   const account = currentUser?.id, generation = authGeneration;
   const code = $('connection-code').value.trim().toUpperCase();
@@ -321,6 +352,7 @@ async function enterWorkspace(user) {
   $('auth-panel').hidden = true; $('workspace').hidden = false; $('account-nav').hidden = false;
   $('account-id').textContent = `Account ${user.id.slice(0, 8)}`; $('account-id').title = user.id; $('access-key').value = ''; $('auth-status').textContent = '';
   clearCredentials();
+  purchase?.sessionChanged();
   const health = await request('/health'); $('trusted-key').value = health.signingKeyFingerprint; $('trusted-pq-key').value = health.pqSigningKeyFingerprint ?? '';
   if (currentUser?.id !== user.id) return;
   $('checkout-panel').hidden = !health.checkout;
@@ -329,7 +361,7 @@ async function enterWorkspace(user) {
     if (!resourceEdited) $('resource').value = target;
     $('checkout-command').textContent = `npx q-squad buy ${target}`;
   }
-  await Promise.all([loadHistory(), loadAgents()]);
+  await Promise.all([loadHistory(), loadAgents(), loadWallets()]);
   if (currentUser?.id !== user.id) return;
   const id = /^\/r\/([0-9a-f-]{36})$/.exec(location.pathname)?.[1];
   if (id) await run(async () => showReport(await request(`/r/${id}.json`)));
@@ -388,6 +420,20 @@ $('auth-form').onsubmit = async event => {
   } catch (error) { $('auth-status').textContent = error.message; }
   finally { $('auth-submit').disabled = false; }
 };
+$('wallet-sign-in').onclick = async () => {
+  $('wallet-sign-in').disabled = true; $('auth-status').textContent = 'Confirm the sign-in message in your wallet. It moves no funds.';
+  try { await walletSession(); } catch (error) { $('auth-status').textContent = readableError(error.message); }
+  finally { $('wallet-sign-in').disabled = false; }
+};
+$('link-wallet').onclick = async () => {
+  $('link-wallet').disabled = true; $('wallets-status').textContent = 'Confirm the message in your wallet. Linking moves no funds.';
+  try {
+    const before = accountWallets.length, address = await walletSession();
+    $('wallets-status').textContent = accountWallets.length > before ? `${address} is now linked to this account.`
+      : `${address} is already linked. To link another wallet, select it in your wallet app first.`;
+  } catch (error) { $('wallets-status').textContent = readableError(error.message); }
+  finally { $('link-wallet').disabled = false; }
+};
 $('recover-toggle').onclick = () => { $('recovery-form').hidden = !$('recovery-form').hidden; };
 $('recovery-form').onsubmit = async event => {
   event.preventDefault();
@@ -445,7 +491,7 @@ request('/auth/me').then(result => { if (authGeneration === initialGeneration) r
 
 async function loadAgentProfile() {
   const response = await fetch('/api/agent');
-  if (!response.ok) return;
+  if (!response.ok) return null;
   const agent = await response.json();
   const row = (label, text, href) => {
     const term = document.createElement('dt'); term.textContent = label;
@@ -492,7 +538,9 @@ async function loadAgentProfile() {
   $('agent-profile-status').textContent = `ENS block ${agent.ens.block} · observed ${new Date(agent.observedAt).toLocaleString()}`;
   $('agent-profile').hidden = false;
   if (location.pathname === '/agent') $('agent-profile').scrollIntoView();
+  return agent;
 }
-loadAgentProfile().catch(() => {});
-
-request('/health').then(health => { $('environment-badge').textContent = health.mode === 'hosted-preview' ? 'TESTNET PREVIEW' : 'LOCAL · TESTNET'; }).catch(() => {});
+const service = request('/health');
+service.then(health => { $('environment-badge').textContent = health.mode === 'hosted-preview' ? 'TESTNET PREVIEW' : 'LOCAL · TESTNET'; }).catch(() => {});
+purchase = startPurchase({ $, request, explain: readableError, session: () => ({ user: currentUser, wallets: accountWallets }), signIn: walletSession,
+  showReport, loadHistory, service, profile: loadAgentProfile().catch(() => null) });
