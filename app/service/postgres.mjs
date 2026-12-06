@@ -56,6 +56,14 @@ CREATE TABLE IF NOT EXISTS pq_paid_scans (
  lease UUID, lease_until DOUBLE PRECISION, receipt_json TEXT, envelope_json TEXT
 );
 CREATE TABLE IF NOT EXISTS pq_rate_limits (key TEXT PRIMARY KEY,hits INTEGER NOT NULL,expires_at DOUBLE PRECISION NOT NULL);
+CREATE TABLE IF NOT EXISTS pq_wallets (
+ address TEXT PRIMARY KEY, user_id UUID NOT NULL REFERENCES pq_users(id), created_at DOUBLE PRECISION NOT NULL
+);
+CREATE INDEX IF NOT EXISTS pq_wallets_by_owner ON pq_wallets(user_id);
+CREATE TABLE IF NOT EXISTS pq_wallet_challenges (
+ message_hash TEXT PRIMARY KEY, address TEXT NOT NULL, purpose TEXT NOT NULL,
+ user_id UUID REFERENCES pq_users(id), expires_at DOUBLE PRECISION NOT NULL
+);
 `;
 
 export async function initializePostgres(database) {
