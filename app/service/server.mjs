@@ -1,4 +1,6 @@
 import { createServer } from 'node:http';
+import { getAddress, isAddress, verifyMessage } from 'viem';
+import { createSiweMessage, generateSiweNonce, parseSiweMessage, validateSiweMessage } from 'viem/siwe';
 import { analyzeResource } from './analyze.mjs';
 import { createLocalSigner } from './signing.mjs';
 import { verifyReport } from '../../shared/verify.mjs';
@@ -6,6 +8,8 @@ import { createReportStore } from './store.mjs';
 import { createAccounts, HttpError, sessionCookie } from './accounts.mjs';
 import { handleMcp } from '../../mcp/server/index.mjs';
 import { BACKUP_DEMO_TARGETS, classifyResource, REPOSITORY_DEMO_TARGET } from '../../shared/checks.mjs';
+
+const WALLET_CHAIN_ID = 84532;
 
 async function jsonBody(req) {
   if (req.body !== undefined) {
@@ -52,6 +56,19 @@ export function createApp({ signer = createLocalSigner(), ens, scanner, walletAn
     return report;
   };
   const makeReport = async (...args) => signer.sign(await prepareReport(...args));
+  const owner = async principal => {
+    await accounts.claimWalletAnalyses?.(principal.user.id);
+    return principal.user.id;
+  };
+  const walletProof = async ({ message, signature }, origin, purpose, userId) => {
+    if (typeof message !== 'string' || message.length > 1200 || typeof signature !== 'string' || !/^0x[0-9a-fA-F]{130}$/.test(signature)) throw new HttpError(401, 'wallet_signature_invalid');
+    const challenge = await accounts.consumeWalletChallenge(message);
+    if (!challenge || challenge.purpose !== purpose || (challenge.userId ?? null) !== userId) throw new HttpError(401, 'wallet_challenge_expired');
+    const fields = parseSiweMessage(message);
+    const bound = validateSiweMessage({ message: fields, address: challenge.address, domain: new URL(origin).host }) && fields.uri === origin && fields.chainId === WALLET_CHAIN_ID;
+    if (!bound || !await verifyMessage({ address: getAddress(challenge.address), message, signature }).catch(() => false)) throw new HttpError(401, 'wallet_signature_invalid');
+    return challenge.address;
+  };
   const admit = ({ resource: input, profile = 'basic' }) => {
     if (!['basic', 'full'].includes(profile)) throw new HttpError(422, 'invalid_profile');
     let target;
@@ -182,6 +199,27 @@ export function createApp({ signer = createLocalSigner(), ens, scanner, walletAn
         await limit(`${address}:device-poll`, 100);
         return send(200, await accounts.pollDevice((await jsonBody(req)).deviceCode));
       }
+      if (accounts.walletSignIn && req.method === 'POST' && ['/auth/wallet/challenge', '/auth/wallet/verify', '/auth/wallet/link'].includes(path)) {
+        await limit(`${address}:wallet`, 30);
+        const input = await jsonBody(req);
+        const linking = path === '/auth/wallet/link' || (path === '/auth/wallet/challenge' && input.purpose === 'link');
+        const account = linking ? await accounts.authenticate({ cookie: req.headers.cookie }) : null;
+        if (linking && !account) throw new HttpError(401, 'authentication_required');
+        const purpose = linking ? 'link' : 'signin', userId = account?.user.id ?? null;
+        if (path === '/auth/wallet/challenge') {
+          if (!['signin', 'link'].includes(input.purpose) || typeof input.address !== 'string' || !isAddress(input.address, { strict: false })) throw new HttpError(422, 'invalid_wallet_request');
+          const expiresAt = Date.now() + 600_000;
+          const message = createSiweMessage({ domain: new URL(expectedOrigin).host, address: getAddress(input.address), uri: expectedOrigin, version: '1', chainId: WALLET_CHAIN_ID,
+            statement: linking ? 'Link this wallet to my Q-Squad account.' : 'Sign in to Q-Squad.', nonce: generateSiweNonce(), issuedAt: new Date(), expirationTime: new Date(expiresAt) });
+          await accounts.walletChallenge({ message, wallet: input.address.toLowerCase(), purpose, userId, expiresAt });
+          return send(200, { message, expiresAt: new Date(expiresAt).toISOString() });
+        }
+        const wallet = await walletProof(input, expectedOrigin, purpose, userId);
+        if (linking) return send(200, await accounts.linkWallet(userId, wallet));
+        const result = await accounts.walletSignIn(wallet);
+        res.setHeader('Set-Cookie', sessionCookie(result.session, secure));
+        return send(200, { user: result.user, wallet: result.wallet });
+      }
       const door = /^\/mcp\/([a-z0-9-]{1,32})$/.exec(path)?.[1];
       if (door !== undefined) {
         if (!specialistAnalyzer?.door) throw new HttpError(404, 'specialist_not_listed');
@@ -217,7 +255,7 @@ export function createApp({ signer = createLocalSigner(), ens, scanner, walletAn
         }));
       }
       if (!principal) { res.setHeader('WWW-Authenticate', 'Bearer realm="q-squad"'); return send(401, { error: 'authentication_required' }); }
-      if (req.method === 'GET' && path === '/auth/me') return send(200, { user: principal.user, credential: principal.kind });
+      if (req.method === 'GET' && path === '/auth/me') return send(200, { user: principal.user, credential: principal.kind, ...(accounts.wallets ? { wallets: await accounts.wallets(principal.user.id) } : {}) });
       if (req.method === 'POST' && path === '/auth/logout') {
         sessionOnly(principal); await accounts.logout(principal);
         res.setHeader('Set-Cookie', sessionCookie('', secure));
@@ -251,7 +289,7 @@ export function createApp({ signer = createLocalSigner(), ens, scanner, walletAn
       }
       if (req.method === 'GET' && path === '/api/reports') {
         requireScope(principal, 'reports:read');
-        return send(200, await reports.list(principal.user.id, {
+        return send(200, await reports.list(await owner(principal), {
         limit: Number(url.searchParams.get('limit') ?? 25), cursor: url.searchParams.get('cursor'),
         }));
       }
@@ -266,8 +304,8 @@ export function createApp({ signer = createLocalSigner(), ens, scanner, walletAn
           },
           repositoryTarget: repositoryAnalyzer ? repositoryTarget : undefined,
           backupTargets: BACKUP_DEMO_TARGETS.filter(target => fullAllowlist.includes(target)),
-          getReport: id => { requireScope(principal, 'reports:read'); return reports.get(principal.user.id, id); },
-          listReports: options => { requireScope(principal, 'reports:read'); return reports.list(principal.user.id, options); },
+          getReport: async id => { requireScope(principal, 'reports:read'); return reports.get(await owner(principal), id); },
+          listReports: async options => { requireScope(principal, 'reports:read'); return reports.list(await owner(principal), options); },
           verify: envelope => verifyReport(envelope, { trustedFingerprint: signer.fingerprint, trustedPqFingerprint: signer.pqFingerprint }),
         });
       }
@@ -283,7 +321,7 @@ export function createApp({ signer = createLocalSigner(), ens, scanner, walletAn
       const match = /^\/r\/([0-9a-f-]{36})\.json$/.exec(path);
       if (req.method === 'GET' && match) {
         requireScope(principal, 'reports:read');
-        const report = await reports.get(principal.user.id, match[1]);
+        const report = await reports.get(await owner(principal), match[1]);
         return send(report ? 200 : 404, report ?? { error: 'report_not_found' });
       }
       return send(404, { error: 'not_found' });
