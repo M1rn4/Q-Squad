@@ -109,6 +109,10 @@ export function createApp({ signer = createLocalSigner(), ens, scanner, walletAn
       throw error;
     }
     if (repository && payment.resource?.url !== resourceUrl) throw new HttpError(402, 'invalid_payment_resource');
+    if (principal.kind === 'session' && accounts.ownsWallet) {
+      const payer = payments.inspect?.(payment, resourceUrl)?.payer;
+      if (payer && !await accounts.ownsWallet(principal.user.id, payer)) throw new HttpError(403, 'payer_wallet_not_linked');
+    }
     if (hostedCheckout) {
       try {
         const result = await hostedCheckout({ principal, resource, resourceUrl, source, payment, sign: report => signer.sign(report), prepareReport: async () => {

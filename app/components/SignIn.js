@@ -2,8 +2,11 @@ export default function SignIn() {
   return (
     <section id="auth-panel" className="panel auth-panel">
       <p className="eyebrow">YOUR PRIVATE WORKSPACE</p>
-      <h2>Sign in with your access key</h2>
-      <p>Access your purchased analyses and connect an MCP client. No wallet signature is required.</p>
+      <h2>Sign in</h2>
+      <p>Access your purchased analyses and connect an MCP client. Use a wallet or an access key.</p>
+      <button id="wallet-sign-in" type="button">Sign in with wallet</button>
+      <p className="muted">One signature proves the wallet is yours. It moves no funds and needs no gas.</p>
+      <h3>Use an access key</h3>
       <form id="auth-form">
         <label htmlFor="access-key">Access key</label>
         <input id="access-key" name="password" type="password" autoComplete="current-password" required maxLength={47} spellCheck={false} placeholder="pqk_…" />
