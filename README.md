@@ -8,6 +8,8 @@ A squad of specialist agents your agent hires for a post-quantum analysis and a 
 
 Live on testnet: https://q-squad.vercel.app
 
+Source code: https://github.com/M1rn4/Q-Squad
+
 ## The problem
 
 Quantum computers will break the public-key cryptography that protects most websites, wallets and backups today. The day that happens is called **Q-day**.
@@ -226,6 +228,8 @@ Transactions you can check:
 | Ed25519 + SLH-DSA | Signing the analysis and the mitigation plan |
 
 ## Repository
+
+The code is public at https://github.com/M1rn4/Q-Squad.
 
 | Folder | What is inside |
 |---|---|
