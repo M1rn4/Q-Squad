@@ -52,13 +52,16 @@ export function createApp({ signer = createLocalSigner(), ens, scanner, walletAn
     return report;
   };
   const makeReport = async (...args) => signer.sign(await prepareReport(...args));
-  const performScan = async (principal, { resource: input, profile = 'basic', payment }, { source, onPayment, resourceUrl, door } = {}) => {
-    requireScope(principal, 'analysis:create');
+  const admit = ({ resource: input, profile = 'basic' }) => {
     if (!['basic', 'full'].includes(profile)) throw new HttpError(422, 'invalid_profile');
-    const target = classifyResource(input);
+    let target;
+    try { target = classifyResource(input); } catch (error) {
+      throw new HttpError(422, /^[a-z][a-z0-9_]{2,60}$/.test(error.message) ? error.message : 'invalid_resource');
+    }
     const repository = target.type === 'repo';
     const backup = target.type === 'backup';
-    const resource = repository || backup ? target.value : input;
+    const web = target.type === 'web';
+    const resource = repository || backup || web ? target.value : input;
     if (backup) {
       if (!BACKUP_DEMO_TARGETS.includes(resource)) throw new HttpError(403, 'backup_target_not_allowed');
       if (profile !== 'full') throw new HttpError(422, 'backup_paid_scan_required');
@@ -68,13 +71,18 @@ export function createApp({ signer = createLocalSigner(), ens, scanner, walletAn
       if (!repositoryAnalyzer) throw new HttpError(503, 'repository_sandbox_unavailable');
       if (profile !== 'full') throw new HttpError(422, 'repository_paid_scan_required');
     }
+    if (profile === 'full' && payments && !fullAllowlist.includes(web ? new URL(resource).hostname : resource)) throw new HttpError(403, 'full_target_not_allowed');
+    return { target, resource, repository };
+  };
+  const performScan = async (principal, { resource: input, profile = 'basic', payment }, { source, onPayment, resourceUrl, door } = {}) => {
+    requireScope(principal, 'analysis:create');
+    const { target, resource, repository } = admit({ resource: input, profile });
     if (profile === 'basic') {
       const envelope = await makeReport(principal, resource, source);
       await reports.put(principal.user.id, envelope, source);
       return envelope;
     }
     if (!payments) throw new HttpError(422, 'paid_scans_not_implemented');
-    if (target.type !== 'web' && !fullAllowlist.includes(resource)) throw new HttpError(403, 'full_target_not_allowed');
     await payments.refresh?.();
     await specialistAnalyzer?.check?.(target.type, door);
     if (!payment) {
@@ -185,6 +193,7 @@ export function createApp({ signer = createLocalSigner(), ens, scanner, walletAn
         await limit(`${address}:pay-per-report`, 40);
         const scanAsPayer = async (input, options) => {
           if (input.profile !== 'full') throw new HttpError(401, 'authentication_required');
+          admit(input);
           let buyer = { kind: 'wallet', user: { id: null }, scopes: [] };
           if (input.payment) {
             await payments.refresh?.();
