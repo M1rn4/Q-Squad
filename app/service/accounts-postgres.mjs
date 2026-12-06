@@ -1,4 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
+import { getAddress } from 'viem';
 import { walletAccountId } from '../../payments/wallet-account.mjs';
 import { hashSecret as hash, createSecret as secret, validSecret, HttpError, agentName, agentScopes } from './auth-secrets.mjs';
 
@@ -7,6 +8,13 @@ export function createPostgresAccounts({ database, now = Date.now }) {
   const user = (db, id) => one(db, 'SELECT id,created_at AS "createdAt" FROM pq_users WHERE id=$1', [id]);
   const lock = (db, id) => one(db, 'SELECT id FROM pq_users WHERE id=$1 FOR UPDATE', [id]);
   const issue = () => ({ accessKey: secret('pqk'), recoveryKey: secret('pqr') });
+  const walletsOf = async (db, id) => (await db.query('SELECT address FROM pq_wallets WHERE user_id=$1 ORDER BY created_at,address', [id])).rows.map(row => getAddress(row.address));
+  const claim = async (db, id) => {
+    for (const wallet of await walletsOf(db, id)) {
+      const own = walletAccountId(wallet);
+      if (own !== id) await db.query('UPDATE pq_reports SET user_id=$1 WHERE user_id=$2', [id, own]);
+    }
+  };
   const session = async (db, id) => {
     const value = secret('pqs');
     await db.query('INSERT INTO pq_sessions VALUES ($1,$2,$3)', [hash(value), id, now() + 12 * 3600_000]);
@@ -51,6 +59,42 @@ export function createPostgresAccounts({ database, now = Date.now }) {
       const id = walletAccountId(address);
       await database.query('INSERT INTO pq_users VALUES ($1,$2) ON CONFLICT DO NOTHING', [id, now()]);
       return { id, wallet: address };
+    },
+    async walletChallenge({ message, wallet, purpose, userId, expiresAt }) {
+      await database.query('DELETE FROM pq_wallet_challenges WHERE expires_at<=$1', [now()]);
+      await database.query('INSERT INTO pq_wallet_challenges VALUES ($1,$2,$3,$4,$5)', [hash(message), wallet, purpose, userId, expiresAt]);
+    },
+    consumeWalletChallenge: message => one(database, 'DELETE FROM pq_wallet_challenges WHERE message_hash=$1 AND expires_at>$2 RETURNING address,purpose,user_id AS "userId"', [hash(message), now()]),
+    async walletSignIn(wallet) {
+      const own = walletAccountId(wallet);
+      return database.transaction(async db => {
+        await db.query('INSERT INTO pq_users VALUES ($1,$2) ON CONFLICT DO NOTHING', [own, now()]);
+        await db.query('INSERT INTO pq_wallets VALUES ($1,$2,$3) ON CONFLICT DO NOTHING', [wallet, own, now()]);
+        const { user_id: id } = await one(db, 'SELECT user_id FROM pq_wallets WHERE address=$1', [wallet]);
+        await claim(db, id);
+        return { ...await session(db, id), wallet: getAddress(wallet) };
+      });
+    },
+    async linkWallet(id, wallet) {
+      const own = walletAccountId(wallet);
+      return database.transaction(async db => {
+        await lock(db, id);
+        const row = await one(db, 'SELECT user_id FROM pq_wallets WHERE address=$1 FOR UPDATE', [wallet]);
+        if (row && ![id, own].includes(row.user_id)) throw new HttpError(409, 'wallet_linked_to_another_account');
+        if (own !== id) {
+          if (await one(db, 'SELECT id FROM pq_agent_tokens WHERE user_id=$1 AND revoked_at IS NULL AND expires_at>$2 LIMIT 1', [own, now()])) throw new HttpError(409, 'wallet_account_has_connected_agents');
+          await db.query('UPDATE pq_wallets SET user_id=$1 WHERE user_id=$2', [id, own]);
+          await db.query('DELETE FROM pq_sessions WHERE user_id=$1', [own]);
+        }
+        await db.query('INSERT INTO pq_wallets VALUES ($1,$2,$3) ON CONFLICT DO NOTHING', [wallet, id, now()]);
+        await claim(db, id);
+        return { wallets: await walletsOf(db, id) };
+      });
+    },
+    wallets: id => walletsOf(database, id),
+    claimWalletAnalyses: id => claim(database, id),
+    async ownsWallet(id, wallet) {
+      return Boolean(await one(database, 'SELECT address FROM pq_wallets WHERE address=$1 AND user_id=$2', [wallet.toLowerCase(), id]));
     },
     async login(accessKey) {
       if (!validSecret(accessKey, 'pqk')) throw new HttpError(401, 'invalid_credentials');
